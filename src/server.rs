@@ -1,6 +1,6 @@
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
-use mamenoki::{BeanstalkChannel, Statistics, TubeStatistics};
+use mamenoki::{BeanstalkChannel, BeanstalkClient, Job, Statistics, TubeStatistics};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -15,13 +15,43 @@ pub struct TubeSnapshot {
 }
 
 pub fn snapshot(address: &str) -> Result<ServerSnapshot, String> {
+    run_request(fetch_snapshot(address))
+}
+
+pub fn peek_ready(address: &str, tube: &str) -> Result<Option<Job>, String> {
+    if !valid_tube_name(tube) {
+        return Err("The server returned an invalid tube name.".to_string());
+    }
+
+    run_request(async {
+        let client = connect(address).await?;
+        client
+            .use_tube(tube)
+            .await
+            .map_err(|error| format!("Could not select tube: {error}"))?;
+        client
+            .peek_ready()
+            .await
+            .map_err(|error| format!("Could not peek at a ready job: {error}"))
+    })
+}
+
+fn valid_tube_name(name: &str) -> bool {
+    (1..=200).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-+/;.$_()".contains(&byte))
+}
+
+fn run_request<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("Could not start the network runtime: {error}"))?;
 
     let result = runtime.block_on(async {
-        tokio::time::timeout(REQUEST_TIMEOUT, fetch_snapshot(address))
+        tokio::time::timeout(REQUEST_TIMEOUT, request)
             .await
             .map_err(|_| {
                 format!(
@@ -34,15 +64,19 @@ pub fn snapshot(address: &str) -> Result<ServerSnapshot, String> {
     result
 }
 
-async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, String> {
+async fn connect(address: &str) -> Result<BeanstalkClient, String> {
     let mut channel = BeanstalkChannel::connect(&address.to_string())
         .await
         .map_err(|error| format!("Could not connect: {error}"))?;
     let client = channel.create_client();
 
-    // The channel and requests share this runtime and are dropped when the refresh finishes.
+    // Each operation owns its connection until the request runtime shuts down.
     tokio::spawn(async move { channel.run_channel().await });
+    Ok(client)
+}
 
+async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, String> {
+    let client = connect(address).await?;
     let stats = client
         .stats()
         .await
@@ -55,11 +89,7 @@ async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, String> {
 
     let mut tubes = Vec::with_capacity(names.len());
     for name in names {
-        let stats = if name.is_empty()
-            || name
-                .bytes()
-                .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-        {
+        let stats = if !valid_tube_name(&name) {
             Err("The server returned an invalid tube name.".to_string())
         } else {
             client
@@ -90,6 +120,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn validates_tube_names_before_sending_commands() {
+        for name in ["default", "queue-01/+;.$_()", &"x".repeat(200)] {
+            assert!(valid_tube_name(name), "{name:?}");
+        }
+        for name in [
+            "",
+            "-queue",
+            "with space",
+            "foo\r\nreserve",
+            "café",
+            &"x".repeat(201),
+        ] {
+            assert!(!valid_tube_name(name), "{name:?}");
         }
     }
 
@@ -150,13 +197,33 @@ mod tests {
         assert_eq!(stats.jobs_buried, 0);
         assert_eq!(stats.total_jobs, 1);
 
-        write!(producer.get_mut(), "peek {job_id}\r\n").unwrap();
-        reply.clear();
-        producer.read_line(&mut reply).unwrap();
-        assert_eq!(reply, format!("FOUND {job_id} 5\r\n"));
-        reply.clear();
-        producer.read_line(&mut reply).unwrap();
-        assert_eq!(reply, "hello\r\n");
+        let endpoint = address.to_string();
+        assert!(peek_ready(&endpoint, "default").unwrap().is_none());
+        let peeked = peek_ready(&endpoint, "integration-test")
+            .unwrap()
+            .expect("the selected tube has a ready job");
+        assert_eq!(peeked.id, job_id);
+        assert_eq!(peeked.payload, "hello");
+
+        let socket = TcpStream::connect(address).unwrap();
+        socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+        socket.set_write_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+        let mut worker = BufReader::new(socket);
+        worker
+            .get_mut()
+            .write_all(b"watch integration-test\r\nignore default\r\nreserve-with-timeout 0\r\n")
+            .unwrap();
+        for expected in [
+            "WATCHING 2\r\n",
+            "WATCHING 1\r\n",
+            &format!("RESERVED {job_id} 5\r\n"),
+            "hello\r\n",
+        ] {
+            reply.clear();
+            worker.read_line(&mut reply).unwrap();
+            assert_eq!(reply, expected);
+        }
+        assert!(peek_ready(&endpoint, "integration-test").unwrap().is_none());
     }
 
     #[test]

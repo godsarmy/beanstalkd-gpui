@@ -1,3 +1,4 @@
+mod preview;
 mod server;
 
 use gpui_kit::{
@@ -18,12 +19,20 @@ enum ConnectionState {
     Failed(String),
 }
 
+enum PeekState {
+    Idle,
+    Loading,
+    Finished(Result<Option<mamenoki::Job>, String>),
+}
+
 struct Dashboard {
     address: String,
     state: ConnectionState,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
     selected_tube: Option<String>,
+    peek: PeekState,
+    peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
 }
 
@@ -41,6 +50,8 @@ impl Dashboard {
             refresh_task: None,
             search,
             selected_tube: None,
+            peek: PeekState::Idle,
+            peek_task: None,
             _search_subscription: subscription,
         };
         dashboard.refresh(cx);
@@ -48,6 +59,7 @@ impl Dashboard {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reset_peek();
         self.state = ConnectionState::Loading;
         cx.notify();
 
@@ -67,6 +79,36 @@ impl Dashboard {
                     }
                     Err(error) => ConnectionState::Failed(error),
                 };
+                cx.notify();
+            });
+        }));
+    }
+    fn select_tube(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.reset_peek();
+        self.selected_tube =
+            (self.selected_tube.as_deref() != Some(name)).then(|| name.to_string());
+        cx.notify();
+    }
+
+    fn reset_peek(&mut self) {
+        self.peek_task = None;
+        self.peek = PeekState::Idle;
+    }
+
+    fn peek_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(tube) = self.selected_tube.clone() else {
+            return;
+        };
+
+        self.peek = PeekState::Loading;
+        cx.notify();
+
+        let address = self.address.clone();
+        let fetch = cx.background_spawn(async move { server::peek_ready(&address, &tube) });
+        self.peek_task = Some(cx.spawn(async move |dashboard, cx| {
+            let result = fetch.await;
+            let _ = dashboard.update(cx, |dashboard, cx| {
+                dashboard.peek = PeekState::Finished(result);
                 cx.notify();
             });
         }));
@@ -147,11 +189,7 @@ impl Dashboard {
                                         .label(name.clone())
                                         .selected(is_selected)
                                         .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                            dashboard.selected_tube =
-                                                (dashboard.selected_tube.as_deref()
-                                                    != Some(name.as_str()))
-                                                .then(|| name.clone());
-                                            cx.notify();
+                                            dashboard.select_tube(&name, cx);
                                         })),
                                 ),
                             )
@@ -162,11 +200,68 @@ impl Dashboard {
                                 ))
                             }));
 
-                        div()
-                            .child(row)
-                            .when(is_selected, |row| row.child(tube_details(tube, cx)))
+                        div().child(row).when(is_selected, |row| {
+                            row.child(tube_details(tube, cx))
+                                .child(self.job_inspector(cx))
+                        })
                     })),
             )
+    }
+
+    fn job_inspector(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .p_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Button::new("peek-ready")
+                    .label("Peek Ready")
+                    .disabled(matches!(self.peek, PeekState::Loading))
+                    .on_click(cx.listener(|dashboard, _, _, cx| dashboard.peek_ready(cx))),
+            );
+
+        match &self.peek {
+            PeekState::Idle => panel,
+            PeekState::Loading => panel.child("Looking for a ready job…"),
+            PeekState::Finished(Ok(None)) => panel.child("No ready jobs in this tube."),
+            PeekState::Finished(Err(error)) => panel.child(error.clone()),
+            PeekState::Finished(Ok(Some(job))) => {
+                let (text, truncated) = preview::payload_preview(&job.payload);
+                panel
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(format!("Job #{} · Ready when peeked", job.id)),
+                    )
+                    .child(div().text_sm().child("Payload preview"))
+                    .child(
+                        div()
+                            .id("job-payload")
+                            .w_full()
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .p_2()
+                            .text_sm()
+                            .child(
+                                if text.is_empty() {
+                                    "Empty payload"
+                                } else {
+                                    text
+                                }
+                                .to_string(),
+                            ),
+                    )
+                    .when(truncated, |panel| panel.child("Preview truncated."))
+            }
+        }
     }
 }
 
@@ -348,7 +443,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(820.), px(600.)),
+                size(px(820.), px(700.)),
                 cx,
             ))),
             window_min_size: Some(size(px(520.), px(320.))),
