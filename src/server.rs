@@ -1,12 +1,17 @@
 use std::time::Duration;
 
-use mamenoki::{BeanstalkChannel, Statistics};
+use mamenoki::{BeanstalkChannel, Statistics, TubeStatistics};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ServerSnapshot {
     pub stats: Statistics,
-    pub tubes: Vec<String>,
+    pub tubes: Vec<TubeSnapshot>,
+}
+
+pub struct TubeSnapshot {
+    pub name: String,
+    pub stats: Result<TubeStatistics, String>,
 }
 
 pub fn snapshot(address: &str) -> Result<ServerSnapshot, String> {
@@ -42,11 +47,29 @@ async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, String> {
         .stats()
         .await
         .map_err(|error| format!("Could not load server stats: {error}"))?;
-    let mut tubes = client
+    let mut names = client
         .list_tubes()
         .await
         .map_err(|error| format!("Could not list tubes: {error}"))?;
-    tubes.sort_unstable();
+    names.sort_unstable();
+
+    let mut tubes = Vec::with_capacity(names.len());
+    for name in names {
+        let stats = if name.is_empty()
+            || name
+                .bytes()
+                .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+        {
+            Err("The server returned an invalid tube name.".to_string())
+        } else {
+            client
+                .stats_tube(&name)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        tubes.push(TubeSnapshot { name, stats });
+    }
+
     Ok(ServerSnapshot { stats, tubes })
 }
 
@@ -115,7 +138,17 @@ mod tests {
         let data = snapshot(&address.to_string()).unwrap();
         assert!(!data.stats.version.is_empty());
         assert_eq!(data.stats.jobs_ready, 1);
-        assert!(data.tubes.iter().any(|tube| tube == "integration-test"));
+        let tube = data
+            .tubes
+            .iter()
+            .find(|tube| tube.name == "integration-test")
+            .expect("snapshot should include the seeded tube");
+        let stats = tube.stats.as_ref().unwrap();
+        assert_eq!(stats.jobs_ready, 1);
+        assert_eq!(stats.jobs_reserved, 0);
+        assert_eq!(stats.jobs_delayed, 0);
+        assert_eq!(stats.jobs_buried, 0);
+        assert_eq!(stats.total_jobs, 1);
 
         write!(producer.get_mut(), "peek {job_id}\r\n").unwrap();
         reply.clear();

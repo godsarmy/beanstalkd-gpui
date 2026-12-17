@@ -1,15 +1,16 @@
 mod server;
 
 use gpui_kit::{
-    base::{Disableable, StyledExt},
+    base::{Disableable, Selectable, StyledExt},
     component::{
-        ActiveTheme,
+        ActiveTheme, Root,
         button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
     },
     prelude::FluentBuilder,
     *,
 };
-use server::ServerSnapshot;
+use server::{ServerSnapshot, TubeSnapshot};
 
 enum ConnectionState {
     Loading,
@@ -21,14 +22,26 @@ struct Dashboard {
     address: String,
     state: ConnectionState,
     refresh_task: Option<Task<()>>,
+    search: Entity<InputState>,
+    selected_tube: Option<String>,
+    _search_subscription: Subscription,
 }
 
 impl Dashboard {
-    fn new(address: String, cx: &mut Context<Self>) -> Self {
+    fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tubes"));
+        let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut dashboard = Self {
             address,
             state: ConnectionState::Loading,
             refresh_task: None,
+            search,
+            selected_tube: None,
+            _search_subscription: subscription,
         };
         dashboard.refresh(cx);
         dashboard
@@ -44,7 +57,14 @@ impl Dashboard {
             let result = fetch.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
                 dashboard.state = match result {
-                    Ok(snapshot) => ConnectionState::Connected(Box::new(snapshot)),
+                    Ok(snapshot) => {
+                        if dashboard.selected_tube.as_ref().is_some_and(|selected| {
+                            !snapshot.tubes.iter().any(|tube| tube.name == *selected)
+                        }) {
+                            dashboard.selected_tube = None;
+                        }
+                        ConnectionState::Connected(Box::new(snapshot))
+                    }
                     Err(error) => ConnectionState::Failed(error),
                 };
                 cx.notify();
@@ -53,9 +73,148 @@ impl Dashboard {
     }
 }
 
+impl Dashboard {
+    fn tube_table(&self, snapshot: &ServerSnapshot, cx: &mut Context<Self>) -> Div {
+        let query = self.search.read(cx).value().trim().to_ascii_lowercase();
+        let matching: Vec<_> = snapshot
+            .tubes
+            .iter()
+            .filter(|tube| tube.name.to_ascii_lowercase().contains(&query))
+            .collect();
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let selection = theme.accent;
+        let heading = format!("Tubes ({}/{})", matching.len(), snapshot.tubes.len());
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(div().font_semibold().child(heading))
+                    .child(div().w(px(200.)).child(Input::new(&self.search))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .rounded_md()
+                    .border_color(border)
+                    .child(
+                        table_row()
+                            .text_color(muted)
+                            .border_b_1()
+                            .border_color(border)
+                            .child(div().flex_1().min_w_0().child("Tube"))
+                            .children(["Ready", "Reserved", "Delayed", "Buried"].map(count_cell)),
+                    )
+                    .when(matching.is_empty(), |table| {
+                        let message = if snapshot.tubes.is_empty() {
+                            "No tubes"
+                        } else {
+                            "No matching tubes"
+                        };
+                        table.child(div().px_3().py_2().text_color(muted).child(message))
+                    })
+                    .children(matching.into_iter().map(|tube| {
+                        let name = tube.name.clone();
+                        let is_selected = self.selected_tube.as_deref() == Some(&tube.name);
+                        let counts = tube.stats.as_ref().ok().map(|stats| {
+                            [
+                                stats.jobs_ready,
+                                stats.jobs_reserved,
+                                stats.jobs_delayed,
+                                stats.jobs_buried,
+                            ]
+                        });
+
+                        let row = table_row()
+                            .border_b_1()
+                            .border_color(border)
+                            .when(is_selected, |row| row.bg(selection))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Button::new(SharedString::from(format!("tube:{name}")))
+                                        .ghost()
+                                        .w_full()
+                                        .label(name.clone())
+                                        .selected(is_selected)
+                                        .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                            dashboard.selected_tube =
+                                                (dashboard.selected_tube.as_deref()
+                                                    != Some(name.as_str()))
+                                                .then(|| name.clone());
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                            .children((0..4).map(|index| {
+                                count_cell(counts.map_or_else(
+                                    || "—".to_string(),
+                                    |values| values[index].to_string(),
+                                ))
+                            }));
+
+                        div()
+                            .child(row)
+                            .when(is_selected, |row| row.child(tube_details(tube, cx)))
+                    })),
+            )
+    }
+}
+
+fn table_row() -> Div {
+    div().flex().items_center().gap_2().px_3().py_2().text_sm()
+}
+
+fn count_cell(label: impl Into<SharedString>) -> Div {
+    div()
+        .w(px(72.))
+        .flex_shrink_0()
+        .text_right()
+        .child(label.into())
+}
+
+fn tube_details(tube: &TubeSnapshot, cx: &App) -> Div {
+    let theme = cx.theme();
+    let panel = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().font_semibold().child(tube.name.clone()));
+
+    match &tube.stats {
+        Ok(stats) => panel.child(div().flex().flex_wrap().gap_4().text_sm().children([
+            format!("Total jobs: {}", stats.total_jobs),
+            format!("Watching: {}", stats.watching),
+            format!("Waiting: {}", stats.waiting),
+            format!("Using: {}", stats.using),
+            format!("Pause time left: {}s", stats.pause_time_left),
+        ])),
+        Err(error) => panel.child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("Tube stats unavailable: {error}")),
+        ),
+    }
+}
+
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let background = theme.background;
+        let foreground = theme.foreground;
         let header = div()
             .flex()
             .items_center()
@@ -98,15 +257,21 @@ impl Render for Dashboard {
                         .text_color(theme.muted_foreground)
                         .child(error.clone()),
                 ),
-            ConnectionState::Connected(snapshot) => overview(snapshot, cx),
+            ConnectionState::Connected(snapshot) => div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .p_5()
+                .child(overview(snapshot, cx))
+                .child(self.tube_table(snapshot, cx)),
         };
 
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(background)
+            .text_color(foreground)
             .child(header)
             .child(
                 div()
@@ -132,65 +297,37 @@ fn overview(snapshot: &ServerSnapshot, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_5()
-        .p_5()
+        .gap_2()
+        .child(div().font_semibold().child("Server overview"))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().font_semibold().child("Server overview"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "Version {} · {} connections · {}s uptime",
-                            stats.version, stats.current_connections, stats.uptime,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(metrics.map(|(label, count)| {
-                            div()
-                                .flex_1()
-                                .min_w(px(95.))
-                                .rounded_md()
-                                .border_1()
-                                .border_color(theme.border)
-                                .p_3()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child(label),
-                                )
-                                .child(div().text_xl().font_semibold().child(count.to_string()))
-                        })),
-                ),
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "Version {} · {} connections · {}s uptime",
+                    stats.version, stats.current_connections, stats.uptime,
+                )),
         )
         .child(
             div()
                 .flex()
-                .flex_col()
+                .flex_wrap()
                 .gap_2()
-                .child(
+                .children(metrics.map(|(label, count)| {
                     div()
-                        .font_semibold()
-                        .child(format!("Tubes ({})", snapshot.tubes.len())),
-                )
-                .when(snapshot.tubes.is_empty(), |list| {
-                    list.child(div().text_color(theme.muted_foreground).child("No tubes"))
-                })
-                .children(snapshot.tubes.iter().map(|tube| {
-                    div()
-                        .border_b_1()
+                        .flex_1()
+                        .min_w(px(95.))
+                        .rounded_md()
+                        .border_1()
                         .border_color(theme.border)
-                        .py_2()
-                        .child(tube.clone())
+                        .p_3()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                        .child(div().text_xl().font_semibold().child(count.to_string()))
                 })),
         )
 }
@@ -214,14 +351,16 @@ fn main() {
                 size(px(820.), px(600.)),
                 cx,
             ))),
+            window_min_size: Some(size(px(520.), px(320.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("beanstalkd-gpui".into()),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        open_window(options, cx, |_, cx| {
-            cx.new(|cx| Dashboard::new(address, cx))
+        open_window(options, cx, |window, cx| {
+            let dashboard = cx.new(|cx| Dashboard::new(address, window, cx));
+            cx.new(|cx| Root::new(dashboard, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);

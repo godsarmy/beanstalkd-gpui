@@ -42,8 +42,9 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 ### M2 · Build the read-only dashboard
 
 - [ ] Save, edit, and remove named host and port profiles. Confirm profiles survive restart.
-- [ ] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts.
-- [ ] Show stats for the selected tube with manual refresh and optional polling. Prevent overlapping refreshes and discard stale results when switching servers or tubes.
+- [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
+- [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
+- [ ] Add optional polling. Prevent overlapping refreshes and discard stale results when switching servers or tubes.
 - [ ] Verify empty, disconnected, loading, and reconnect states against a real server.
 
 ### M3 · Inspect jobs and ship the first public release
