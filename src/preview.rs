@@ -1,15 +1,48 @@
+use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
+
 const MAX_PREVIEW_CHARS: usize = 16_384;
 
-pub fn payload_preview(payload: &str) -> (&str, bool) {
+fn payload_preview(payload: &str) -> (&str, bool) {
     match payload.char_indices().nth(MAX_PREVIEW_CHARS) {
         Some((end, _)) => (&payload[..end], true),
         None => (payload, false),
     }
 }
 
+pub fn payload_panel(id: &'static str, payload: &str, cx: &App) -> Div {
+    let (text, truncated) = payload_preview(payload);
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(div().text_sm().child("Payload preview"))
+        .child(
+            div()
+                .id(id)
+                .w_full()
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_2()
+                .text_sm()
+                .child(
+                    if text.is_empty() {
+                        "Empty payload"
+                    } else {
+                        text
+                    }
+                    .to_string(),
+                ),
+        )
+        .when(truncated, |panel| panel.child("Preview truncated."))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MAX_PREVIEW_CHARS, payload_preview};
 
     #[test]
     fn preserves_text_and_line_breaks_within_the_limit() {

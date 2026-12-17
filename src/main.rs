@@ -1,3 +1,4 @@
+mod lookup;
 mod preview;
 mod server;
 
@@ -30,6 +31,7 @@ struct Dashboard {
     state: ConnectionState,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
+    lookup: Entity<lookup::JobLookup>,
     selected_tube: Option<String>,
     peek: PeekState,
     peek_task: Option<Task<()>>,
@@ -44,11 +46,13 @@ impl Dashboard {
                 cx.notify();
             }
         });
+        let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let mut dashboard = Self {
             address,
             state: ConnectionState::Loading,
             refresh_task: None,
             search,
+            lookup,
             selected_tube: None,
             peek: PeekState::Idle,
             peek_task: None,
@@ -245,37 +249,13 @@ impl Dashboard {
                 panel.child(format!("No {} jobs in this tube.", queue.name()))
             }
             PeekState::Finished(_, Err(error)) => panel.child(error.clone()),
-            PeekState::Finished(queue, Ok(Some(job))) => {
-                let (text, truncated) = preview::payload_preview(&job.payload);
-                panel
-                    .child(div().font_semibold().child(format!(
-                        "Job #{} · State when peeked: {}",
-                        job.id,
-                        queue.name()
-                    )))
-                    .child(div().text_sm().child("Payload preview"))
-                    .child(
-                        div()
-                            .id("job-payload")
-                            .w_full()
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .p_2()
-                            .text_sm()
-                            .child(
-                                if text.is_empty() {
-                                    "Empty payload"
-                                } else {
-                                    text
-                                }
-                                .to_string(),
-                            ),
-                    )
-                    .when(truncated, |panel| panel.child("Preview truncated."))
-            }
+            PeekState::Finished(queue, Ok(Some(job))) => panel
+                .child(div().font_semibold().child(format!(
+                    "Job #{} · State when peeked: {}",
+                    job.id,
+                    queue.name()
+                )))
+                .child(preview::payload_panel("peek-payload", &job.payload, cx)),
         }
     }
 }
@@ -389,6 +369,7 @@ impl Render for Dashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(self.lookup.clone())
                     .child(body),
             )
     }

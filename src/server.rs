@@ -1,6 +1,9 @@
 use std::{future::Future, time::Duration};
 
-use mamenoki::{BeanstalkChannel, BeanstalkClient, Job, Statistics, TubeStatistics};
+use mamenoki::{
+    BeanstalkChannel, BeanstalkClient, BeanstalkError, Job, JobStatistics, Statistics,
+    TubeStatistics,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -53,6 +56,40 @@ pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<Job>, S
         };
         job.map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))
     })
+}
+
+pub struct JobDetails {
+    pub stats: JobStatistics,
+    pub payload: String,
+}
+
+pub fn lookup_job(address: &str, id: u64) -> Result<Option<JobDetails>, String> {
+    run_request(async {
+        let client = connect(address).await?;
+        let job = job_response(client.peek(id).await)
+            .map_err(|error| format!("Could not read job payload: {error}"))?;
+        let Some(job) = job else {
+            return Ok(None);
+        };
+        let stats = job_response(client.stats_job(id).await)
+            .map_err(|error| format!("Could not read job stats: {error}"))?;
+
+        // The job can be deleted between peek and stats-job.
+        Ok(stats.map(|stats| JobDetails {
+            stats,
+            payload: job.payload,
+        }))
+    })
+}
+
+fn job_response<T>(response: Result<T, BeanstalkError>) -> Result<Option<T>, BeanstalkError> {
+    match response {
+        Ok(value) => Ok(Some(value)),
+        Err(BeanstalkError::UnexpectedResponse(_, ref raw)) if raw.trim_end() == "NOT_FOUND" => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn valid_tube_name(name: &str) -> bool {
@@ -218,6 +255,14 @@ mod tests {
         assert_eq!(peeked.id, job_id);
         assert_eq!(peeked.payload, "hello");
 
+        let looked_up = lookup_job(&endpoint, job_id).unwrap().unwrap();
+        assert_eq!(looked_up.stats.id, job_id);
+        assert_eq!(looked_up.stats.tube, "integration-test");
+        assert_eq!(looked_up.stats.state, "ready");
+        assert_eq!(looked_up.stats.priority, 0);
+        assert_eq!(looked_up.payload, "hello");
+        assert!(lookup_job(&endpoint, job_id + 1).unwrap().is_none());
+
         let socket = TcpStream::connect(address).unwrap();
         socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
         socket.set_write_timeout(Some(REQUEST_TIMEOUT)).unwrap();
@@ -234,6 +279,9 @@ mod tests {
         ] {
             assert_eq!(read_reply(&mut worker), expected);
         }
+        write!(worker.get_mut(), "delete {job_id}\r\n").unwrap();
+        assert_eq!(read_reply(&mut worker), "DELETED\r\n");
+        assert!(lookup_job(&endpoint, job_id).unwrap().is_none());
         assert!(
             peek(&endpoint, "integration-test", JobQueue::Ready)
                 .unwrap()
@@ -304,6 +352,31 @@ mod tests {
     }
 
     #[test]
+    fn lookup_handles_deletion_between_payload_and_stats() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let result = thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+                socket.set_write_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+                let mut connection = BufReader::new(socket);
+                assert_eq!(read_reply(&mut connection), "peek 42\r\n");
+                connection
+                    .get_mut()
+                    .write_all(b"FOUND 42 5\r\nhello\r\n")
+                    .unwrap();
+                assert_eq!(read_reply(&mut connection), "stats-job 42\r\n");
+                connection.get_mut().write_all(b"NOT_FOUND\r\n").unwrap();
+            });
+            let result = lookup_job(&address, 42);
+            server.join().unwrap();
+            result
+        });
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
     fn reports_connection_refusal() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -311,5 +384,7 @@ mod tests {
 
         let result = snapshot(&address.to_string());
         assert!(matches!(result, Err(message) if message.starts_with("Could not connect")));
+        let lookup = lookup_job(&address.to_string(), 42);
+        assert!(matches!(lookup, Err(message) if message.starts_with("Could not connect")));
     }
 }

@@ -51,7 +51,7 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 
 - [x] Peek at the next ready job in the selected tube. Show the job ID, state at peek time, and a plain-text payload preview. Handle an empty tube and request errors.
 - [x] Peek at the next delayed or buried job in the selected tube. The live test checks that both jobs retain their state after inspection.
-- [ ] Look up a job by ID. Handle missing jobs and jobs that disappear between requests.
+- [x] Look up a job by ID across all tubes. Show the tube, state, priority, and text preview. Handle missing jobs and jobs deleted between the payload and metadata requests.
 - [ ] Show additional job metadata, formatted JSON when valid, and a binary preview. The current text preview uses mamenoki, which trims surrounding whitespace and decodes invalid UTF-8 lossily.
 - [x] Use an integration test to verify that inspection leaves a ready job available for a separate worker to reserve.
 - [ ] Package the read-only release for macOS, Windows, and Linux. Smoke-test each artifact by connecting to a real server, opening a tube, and inspecting a seeded job.
