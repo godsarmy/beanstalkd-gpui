@@ -18,7 +18,24 @@ pub fn snapshot(address: &str) -> Result<ServerSnapshot, String> {
     run_request(fetch_snapshot(address))
 }
 
-pub fn peek_ready(address: &str, tube: &str) -> Result<Option<Job>, String> {
+#[derive(Clone, Copy)]
+pub enum JobQueue {
+    Ready,
+    Delayed,
+    Buried,
+}
+
+impl JobQueue {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Delayed => "delayed",
+            Self::Buried => "buried",
+        }
+    }
+}
+
+pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<Job>, String> {
     if !valid_tube_name(tube) {
         return Err("The server returned an invalid tube name.".to_string());
     }
@@ -29,10 +46,12 @@ pub fn peek_ready(address: &str, tube: &str) -> Result<Option<Job>, String> {
             .use_tube(tube)
             .await
             .map_err(|error| format!("Could not select tube: {error}"))?;
-        client
-            .peek_ready()
-            .await
-            .map_err(|error| format!("Could not peek at a ready job: {error}"))
+        let job = match queue {
+            JobQueue::Ready => client.peek_ready().await,
+            JobQueue::Delayed => client.peek_delayed().await,
+            JobQueue::Buried => client.peek_buried().await,
+        };
+        job.map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))
     })
 }
 
@@ -167,20 +186,10 @@ mod tests {
         let mut producer = BufReader::new(socket);
         producer
             .get_mut()
-            .write_all(b"use integration-test\r\nput 0 0 60 5\r\nhello\r\n")
+            .write_all(b"use integration-test\r\n")
             .unwrap();
-
-        let mut reply = String::new();
-        producer.read_line(&mut reply).unwrap();
-        assert_eq!(reply, "USING integration-test\r\n");
-        reply.clear();
-        producer.read_line(&mut reply).unwrap();
-        let job_id: u64 = reply
-            .trim_end()
-            .strip_prefix("INSERTED ")
-            .expect("seed job was inserted")
-            .parse()
-            .unwrap();
+        assert_eq!(read_reply(&mut producer), "USING integration-test\r\n");
+        let job_id = put_job(&mut producer, 0, "hello");
 
         let data = snapshot(&address.to_string()).unwrap();
         assert!(!data.stats.version.is_empty());
@@ -198,8 +207,12 @@ mod tests {
         assert_eq!(stats.total_jobs, 1);
 
         let endpoint = address.to_string();
-        assert!(peek_ready(&endpoint, "default").unwrap().is_none());
-        let peeked = peek_ready(&endpoint, "integration-test")
+        assert!(
+            peek(&endpoint, "default", JobQueue::Ready)
+                .unwrap()
+                .is_none()
+        );
+        let peeked = peek(&endpoint, "integration-test", JobQueue::Ready)
             .unwrap()
             .expect("the selected tube has a ready job");
         assert_eq!(peeked.id, job_id);
@@ -219,11 +232,68 @@ mod tests {
             &format!("RESERVED {job_id} 5\r\n"),
             "hello\r\n",
         ] {
-            reply.clear();
-            worker.read_line(&mut reply).unwrap();
-            assert_eq!(reply, expected);
+            assert_eq!(read_reply(&mut worker), expected);
         }
-        assert!(peek_ready(&endpoint, "integration-test").unwrap().is_none());
+        assert!(
+            peek(&endpoint, "integration-test", JobQueue::Ready)
+                .unwrap()
+                .is_none()
+        );
+
+        let delayed_id = put_job(&mut producer, 600, "delayed payload");
+        let buried_id = put_job(&mut producer, 0, "buried payload");
+        worker
+            .get_mut()
+            .write_all(b"reserve-with-timeout 0\r\n")
+            .unwrap();
+        assert_eq!(
+            read_reply(&mut worker),
+            format!("RESERVED {buried_id} 14\r\n")
+        );
+        assert_eq!(read_reply(&mut worker), "buried payload\r\n");
+        write!(worker.get_mut(), "bury {buried_id} 0\r\n").unwrap();
+        assert_eq!(read_reply(&mut worker), "BURIED\r\n");
+
+        for (queue, id, payload) in [
+            (JobQueue::Delayed, delayed_id, "delayed payload"),
+            (JobQueue::Buried, buried_id, "buried payload"),
+        ] {
+            assert!(peek(&endpoint, "default", queue).unwrap().is_none());
+            let job = peek(&endpoint, "integration-test", queue).unwrap().unwrap();
+            assert_eq!(job.id, id);
+            assert_eq!(job.payload, payload);
+
+            let stats = run_request(async {
+                connect(&endpoint)
+                    .await?
+                    .stats_job(id)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+            assert_eq!(stats.state, queue.name());
+        }
+    }
+
+    fn put_job(producer: &mut BufReader<TcpStream>, delay: u32, payload: &str) -> u64 {
+        write!(
+            producer.get_mut(),
+            "put 0 {delay} 60 {}\r\n{payload}\r\n",
+            payload.len()
+        )
+        .unwrap();
+        read_reply(producer)
+            .trim_end()
+            .strip_prefix("INSERTED ")
+            .expect("seed job was inserted")
+            .parse()
+            .unwrap()
+    }
+
+    fn read_reply(connection: &mut BufReader<TcpStream>) -> String {
+        let mut reply = String::new();
+        connection.read_line(&mut reply).unwrap();
+        reply
     }
 
     #[test]

@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use server::{ServerSnapshot, TubeSnapshot};
+use server::{JobQueue, ServerSnapshot, TubeSnapshot};
 
 enum ConnectionState {
     Loading,
@@ -21,8 +21,8 @@ enum ConnectionState {
 
 enum PeekState {
     Idle,
-    Loading,
-    Finished(Result<Option<mamenoki::Job>, String>),
+    Loading(JobQueue),
+    Finished(JobQueue, Result<Option<mamenoki::Job>, String>),
 }
 
 struct Dashboard {
@@ -95,20 +95,20 @@ impl Dashboard {
         self.peek = PeekState::Idle;
     }
 
-    fn peek_ready(&mut self, cx: &mut Context<Self>) {
+    fn peek(&mut self, queue: JobQueue, cx: &mut Context<Self>) {
         let Some(tube) = self.selected_tube.clone() else {
             return;
         };
 
-        self.peek = PeekState::Loading;
+        self.peek = PeekState::Loading(queue);
         cx.notify();
 
         let address = self.address.clone();
-        let fetch = cx.background_spawn(async move { server::peek_ready(&address, &tube) });
+        let fetch = cx.background_spawn(async move { server::peek(&address, &tube, queue) });
         self.peek_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
-                dashboard.peek = PeekState::Finished(result);
+                dashboard.peek = PeekState::Finished(queue, result);
                 cx.notify();
             });
         }));
@@ -219,25 +219,40 @@ impl Dashboard {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                Button::new("peek-ready")
-                    .label("Peek Ready")
-                    .disabled(matches!(self.peek, PeekState::Loading))
-                    .on_click(cx.listener(|dashboard, _, _, cx| dashboard.peek_ready(cx))),
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (JobQueue::Ready, "Peek Ready"),
+                        (JobQueue::Delayed, "Peek Delayed"),
+                        (JobQueue::Buried, "Peek Buried"),
+                    ]
+                    .map(|(queue, label)| {
+                        Button::new(label)
+                            .label(label)
+                            .disabled(matches!(self.peek, PeekState::Loading(_)))
+                            .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                dashboard.peek(queue, cx);
+                            }))
+                    }),
+                ),
             );
 
         match &self.peek {
             PeekState::Idle => panel,
-            PeekState::Loading => panel.child("Looking for a ready job…"),
-            PeekState::Finished(Ok(None)) => panel.child("No ready jobs in this tube."),
-            PeekState::Finished(Err(error)) => panel.child(error.clone()),
-            PeekState::Finished(Ok(Some(job))) => {
+            PeekState::Loading(queue) => {
+                panel.child(format!("Looking for a {} job…", queue.name()))
+            }
+            PeekState::Finished(queue, Ok(None)) => {
+                panel.child(format!("No {} jobs in this tube.", queue.name()))
+            }
+            PeekState::Finished(_, Err(error)) => panel.child(error.clone()),
+            PeekState::Finished(queue, Ok(Some(job))) => {
                 let (text, truncated) = preview::payload_preview(&job.payload);
                 panel
-                    .child(
-                        div()
-                            .font_semibold()
-                            .child(format!("Job #{} · Ready when peeked", job.id)),
-                    )
+                    .child(div().font_semibold().child(format!(
+                        "Job #{} · State when peeked: {}",
+                        job.id,
+                        queue.name()
+                    )))
                     .child(div().text_sm().child("Payload preview"))
                     .child(
                         div()
