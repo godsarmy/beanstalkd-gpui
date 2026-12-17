@@ -1,0 +1,10 @@
+[package]
+name = "beanstalkd-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+mamenoki = "0.1.1"
+tokio = { version = "1", features = ["rt", "net", "time"] }

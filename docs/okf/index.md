@@ -1,10 +1,10 @@
 ---
 okf_version: "0.3"
-title: Beanstalkd Desktop Client
+title: beanstalkd-gpui
 description: Development plan and milestone tracker for the Rust and GPUI Kit desktop client.
 license: Apache-2.0
 ---
 
-# Beanstalkd Desktop Client
+# beanstalkd-gpui
 
 - [Development plan and milestone tracker](development-plan.md)

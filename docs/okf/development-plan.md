@@ -1,6 +1,6 @@
 ---
 type: Development Plan
-title: Beanstalkd Desktop Client Development Plan
+title: beanstalkd-gpui Development Plan
 description: Scope, implementation milestones, and acceptance checks for the cross-platform desktop client.
 status: stable
 tags:
@@ -9,15 +9,21 @@ tags:
   - gpui
 ---
 
-# Beanstalkd Desktop Client Development Plan
+# beanstalkd-gpui Development Plan
 
 Build a native macOS, Windows, and Linux app that connects directly to Beanstalkd. The first public release lets users save server profiles, see which tubes are backed up, and inspect jobs without reserving them.
 
 ## Technical decisions
 
 - Start with GPUI Kit 1.0.0 and commit the application's Cargo lockfile. Borrow Aurora's server → tube → job workflow and design a desktop layout around it. [GPUI Kit release](https://github.com/longbridge/gpui-kit/releases/tag/v1.0.0) · [Aurora](https://github.com/xuri/aurora)
-- Evaluate the async `beanstalkd-rs` client behind a small app-level adapter. The original Schickling client lacks tube listing, tube and job stats, and peek commands. Keep network operations off the UI thread. [Async client API](https://docs.rs/beanstalkd-rs/latest/beanstalkd_rs/enum.Connection.html) · [Schickling client source](https://github.com/schickling/rust-beanstalkd/blob/master/src/beanstalkd.rs)
+- Use the async `mamenoki` TCP client behind an app-level adapter for server stats and tube discovery. Schickling's client is published as `beanstalkd` 0.4.1. It supports blocking TCP and server stats, but its public API lacks `list-tubes`, `stats-tube`, and `peek`. The separate `beanstalkd-rs` 0.3.0 crate imports Unix sockets unconditionally. Validate a byte-oriented client before implementing binary job previews. Keep network operations off the UI thread. [Mamenoki](https://docs.rs/mamenoki/0.1.1/mamenoki/) · [Schickling client source](https://docs.rs/crate/beanstalkd/0.4.1/source/src/beanstalkd.rs) · [beanstalkd-rs source](https://docs.rs/crate/beanstalkd-rs/0.3.0/source/src/lib.rs)
 - Use tube counts and individual job previews. The protocol exposes lookup by ID and peeks for ready, delayed, and buried jobs in the connection's selected tube. [Beanstalkd protocol](https://github.com/beanstalkd/beanstalkd/blob/master/doc/protocol.txt)
+
+## Run the prototype
+
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. To connect to a different server, pass its address with `cargo run --locked -- HOST:PORT`.
+
+Run `cargo test --locked` for connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
 ## Milestone tracker
 
@@ -26,10 +32,12 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 ### M1 · Prove the stack
 
 - [x] Confirm the local Beanstalkd binary works. Beanstalkd 1.13 answered `stats` and `list-tubes` on a temporary loopback port, then the test process was shut down.
-- [ ] Open a GPUI Kit window and display server stats and tube names through the Rust client adapter.
-- [ ] Add an integration test that starts an isolated Beanstalkd process, seeds a uniquely named tube, checks stats, lists tubes, peeks at the seeded job, and tears down the process. Keep the seed connection alive while checking the tube.
-- [ ] Verify connection refusal and a stalled response produce a bounded error while the window stays responsive.
-- [ ] Record build and window-launch results for macOS, Windows, and Linux.
+- [x] Open a GPUI Kit window and display server stats and tube names through the Rust client adapter.
+- [x] Add an integration test that starts an isolated Beanstalkd process, seeds a uniquely named tube, checks stats, lists tubes, peeks at the seeded job, and tears down the process. Keep the seed connection alive while checking the tube.
+- [x] Verify connection refusal and stalled responses on macOS. The window rendered its loading state during the stalled request and displayed the timeout after three seconds.
+- [x] Build and launch the prototype on macOS Apple Silicon. Verified the rendered server overview and seeded tube against Beanstalkd 1.13.
+- [ ] Build and launch the prototype on Windows.
+- [ ] Build and launch the prototype on Linux.
 
 ### M2 · Build the read-only dashboard
 
