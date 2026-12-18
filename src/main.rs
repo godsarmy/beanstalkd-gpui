@@ -500,8 +500,24 @@ impl Render for Dashboard {
             )
             .when_some(self.snapshot.as_ref(), |body, snapshot| {
                 body.child(overview(snapshot, cx))
-                    .child(self.tube_table(snapshot, cx))
-            });
+            })
+            .when(
+                self.selected_tube.as_ref().is_none_or(|tube| {
+                    let query = self.search.read(cx).value().trim().to_ascii_lowercase();
+                    !tube.to_ascii_lowercase().contains(&query)
+                }) || self.snapshot.is_none(),
+                |body| body.child(self.worker.clone()),
+            )
+            .when_some(self.snapshot.as_ref(), |body, snapshot| {
+                body.child(
+                    div()
+                        .pt_5()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(self.tube_table(snapshot, cx)),
+                )
+            })
+            .child(self.lookup.clone());
 
         div()
             .flex()
@@ -516,14 +532,6 @@ impl Render for Dashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.lookup.clone())
-                    .when(
-                        self.selected_tube.as_ref().is_none_or(|tube| {
-                            let query = self.search.read(cx).value().trim().to_ascii_lowercase();
-                            !tube.to_ascii_lowercase().contains(&query)
-                        }) || self.snapshot.is_none(),
-                        |body| body.child(div().mx_5().child(self.worker.clone())),
-                    )
                     .child(body),
             )
     }

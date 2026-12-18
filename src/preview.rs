@@ -10,13 +10,21 @@ fn payload_preview(payload: &str) -> (&str, bool) {
 }
 
 pub fn payload_panel(id: &'static str, payload: &str, cx: &App) -> Div {
-    let (text, truncated) = payload_preview(payload);
     div()
         .flex()
         .flex_col()
         .gap_2()
         .w_full()
         .child(div().text_sm().child("Payload preview"))
+        .child(payload_body(id, payload, cx))
+}
+
+pub fn payload_body(id: &'static str, payload: &str, cx: &App) -> Div {
+    let (text, truncated) = payload_preview(payload);
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
         .child(
             div()
                 .id(id)

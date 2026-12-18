@@ -285,6 +285,88 @@ pub fn cancel(address: &str, id: u64) -> Result<String, String> {
     })
 }
 
+pub fn make_ready(address: &str, id: u64) -> Result<String, String> {
+    run_action(async {
+        let client = bounded(connect(address)).await?;
+        mutation(client.kick_job(id)).await?;
+        Ok(format!("Job #{id} was made ready."))
+    })
+}
+
+pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    run_action(async {
+        let (mut socket, priority) = bounded(async {
+            let client = connect(address).await?;
+            let stats =
+                job_response(client.stats_job(id).await).map_err(|error| error.to_string())?;
+            let Some(stats) = stats.filter(|stats| stats.state == "ready") else {
+                return Err(format!("Job #{id} is no longer ready."));
+            };
+
+            // mamenoki does not expose reserve-job. Keep the same connection for release.
+            let socket = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|error| format!("Could not connect: {error}"))?;
+            let mut connection = BufReader::new(socket);
+            connection
+                .write_all(format!("reserve-job {id}\r\n").as_bytes())
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut reply = String::new();
+            connection
+                .read_line(&mut reply)
+                .await
+                .map_err(|error| error.to_string())?;
+            let bytes = reply
+                .strip_prefix(&format!("RESERVED {id} "))
+                .and_then(|length| length.trim_end().parse::<u64>().ok())
+                .and_then(|length| length.checked_add(2))
+                .ok_or_else(|| match reply.trim() {
+                    "NOT_FOUND" => {
+                        format!("Job #{id} could not be reserved. Its state may have changed.")
+                    }
+                    "UNKNOWN_COMMAND" => {
+                        "This server does not support reserving a job by ID.".into()
+                    }
+                    "" => "The server closed the reservation connection.".into(),
+                    other => format!("Could not reserve job #{id}. Server replied: {other}"),
+                })?;
+            let drained =
+                tokio::io::copy(&mut (&mut connection).take(bytes), &mut tokio::io::sink())
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if drained != bytes {
+                return Err("The server closed the reservation connection.".into());
+            }
+            Ok((connection, stats.priority))
+        })
+        .await?;
+        let release = async {
+            socket
+                .write_all(format!("release {id} {priority} {delay}\r\n").as_bytes())
+                .await?;
+            let mut reply = String::new();
+            socket.read_line(&mut reply).await?;
+            Ok::<_, std::io::Error>(reply)
+        };
+        match tokio::time::timeout(REQUEST_TIMEOUT, release).await {
+            Ok(Ok(reply)) if reply == "RELEASED\r\n" => {
+                Ok(format!("Delayed job #{id} by {delay} seconds."))
+            }
+            Ok(Ok(reply)) if reply == "BURIED\r\n" => {
+                Err(format!("The server buried job #{id} while releasing it."))
+            }
+            Ok(Ok(reply)) if !reply.is_empty() => Err(format!(
+                "Could not delay job #{id}. Server replied: {}",
+                reply.trim()
+            )),
+            _ => Err("Outcome unknown. Check the job before retrying.".into()),
+        }
+    })
+}
+
 async fn connect(address: &str) -> Result<BeanstalkClient, String> {
     let mut channel = BeanstalkChannel::connect(&address.to_string())
         .await
@@ -487,6 +569,12 @@ mod tests {
             assert_eq!(stats.state, queue.name());
         }
 
+        for id in [delayed_id, buried_id] {
+            make_ready(&endpoint, id).unwrap();
+            let job = lookup_job(&endpoint, id).unwrap().unwrap();
+            assert_eq!(job.stats.state, "ready");
+        }
+
         let send_message = || {
             send(
                 &endpoint,
@@ -522,6 +610,23 @@ mod tests {
         assert!(consume(&endpoint, "action-test".into()).unwrap().is_none());
         cancel(&endpoint, reserved_id).unwrap();
         assert!(lookup_job(&endpoint, reserved_id).unwrap().is_none());
+
+        send_message().unwrap();
+        let target = peek(&endpoint, "action-test", JobQueue::Ready)
+            .unwrap()
+            .unwrap();
+        send_message().unwrap();
+        delay_job(&endpoint, target.id, 60).unwrap();
+        let delayed = lookup_job(&endpoint, target.id).unwrap().unwrap();
+        assert_eq!(delayed.stats.state, "delayed");
+        assert_eq!(delayed.stats.priority, 812);
+        assert_eq!(delayed.stats.delay, 60);
+        assert!(delay_job(&endpoint, target.id, 30).is_err());
+        let other = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        assert_ne!(other.job.id, target.id);
+        assert!(delay_job(&endpoint, other.job.id, 30).is_err());
+        other.cancel().unwrap();
+        cancel(&endpoint, target.id).unwrap();
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
