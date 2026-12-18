@@ -1,0 +1,95 @@
+name: Native builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - platform: macos-aarch64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    env:
+      BUILD_TARGET: ${{ matrix.target }}
+      ARTIFACT: beanstalkd-gpui-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust and verify runner architecture
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$BUILD_TARGET"
+
+      - name: Install Linux build and smoke-test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            beanstalkd clang libasound2-dev libfontconfig-dev libssl-dev \
+            libvulkan1 libwayland-dev libwebkit2gtk-4.1-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libzstd-dev mesa-vulkan-drivers pkg-config \
+            xauth xdotool xvfb
+
+      - name: Install Beanstalkd on macOS
+        if: runner.os == 'macOS'
+        run: brew install beanstalkd
+
+      - name: Run unit and live Beanstalkd tests
+        run: |
+          cargo test --locked --release --target "$BUILD_TARGET"
+          cargo test --locked --release --target "$BUILD_TARGET" -- --ignored
+
+      - name: Build and smoke-test the Linux executable
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release --target "$BUILD_TARGET"
+          binary="target/$BUILD_TARGET/release/beanstalkd-gpui"
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -euo pipefail -c '
+            unset WAYLAND_DISPLAY WAYLAND_SOCKET
+            "$1" 127.0.0.1:11300 &
+            app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
+            timeout 30s xdotool search --sync --onlyvisible --all \
+              --pid "$app_pid" --name "^beanstalkd-gpui$"
+          ' bash "$binary"
+          mkdir -p dist
+          tar -czf "dist/$ARTIFACT.tar.gz" -C "$(dirname "$binary")" beanstalkd-gpui
+
+      - name: Build and verify the macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/package-macos.sh
+          bundle="target/macos/Beanstalkd GPUI.app"
+          lipo -verify_arch arm64 "$bundle/Contents/MacOS/beanstalkd-gpui"
+          codesign --verify --strict "$bundle"
+          mkdir -p dist
+          ditto -c -k --keepParent "$bundle" "dist/$ARTIFACT.zip"
+
+      - name: Upload the test build
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
