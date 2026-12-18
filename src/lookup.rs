@@ -50,6 +50,13 @@ impl JobLookup {
         }
     }
 
+    pub fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.address = address.to_string();
+        self.task = None;
+        self.state = LookupState::Idle;
+        cx.notify();
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, LookupState::Loading(_)) {
             return;

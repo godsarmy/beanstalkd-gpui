@@ -21,7 +21,7 @@ Build a native macOS, Windows, and Linux app that connects directly to Beanstalk
 
 ## Run the prototype
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. To connect to a different server, pass its address with `cargo run --locked -- HOST:PORT`.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Open **Connections** to save and switch between named endpoints. The last-used profile opens on startup. Use `cargo run --locked -- HOST:PORT` to start with a temporary endpoint. Profiles are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -41,7 +41,7 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 
 ### M2 · Build the read-only dashboard
 
-- [ ] Save, edit, and remove named host and port profiles. Confirm profiles survive restart.
+- [x] Save, edit, and remove named host and port profiles. Restore the last-used profile on startup and reset tube selection and job results when switching servers.
 - [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
 - [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
 - [ ] Add optional polling. Prevent overlapping refreshes and discard stale results when switching servers or tubes.

@@ -1,7 +1,10 @@
+mod connections;
 mod lookup;
 mod preview;
+mod profiles;
 mod server;
 
+use connections::{ConnectionChanged, Connections};
 use gpui_kit::{
     base::{Disableable, Selectable, StyledExt},
     component::{
@@ -31,35 +34,53 @@ struct Dashboard {
     state: ConnectionState,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
+    connections: Entity<Connections>,
     lookup: Entity<lookup::JobLookup>,
     selected_tube: Option<String>,
     peek: PeekState,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
+    _connection_subscription: Subscription,
 }
 
 impl Dashboard {
-    fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(override_address: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tubes"));
         let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
+        let connections = cx.new(|cx| Connections::new(override_address, window, cx));
+        let address = connections.read(cx).address();
+        let connection_subscription = cx.subscribe(
+            &connections,
+            |dashboard, _, event: &ConnectionChanged, cx| dashboard.switch_connection(&event.0, cx),
+        );
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let mut dashboard = Self {
             address,
             state: ConnectionState::Loading,
             refresh_task: None,
             search,
+            connections,
             lookup,
             selected_tube: None,
             peek: PeekState::Idle,
             peek_task: None,
             _search_subscription: subscription,
+            _connection_subscription: connection_subscription,
         };
         dashboard.refresh(cx);
         dashboard
+    }
+
+    fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.address = address.to_string();
+        self.selected_tube = None;
+        self.lookup
+            .update(cx, |lookup, cx| lookup.switch_connection(address, cx));
+        self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -369,6 +390,7 @@ impl Render for Dashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(self.connections.clone())
                     .child(self.lookup.clone())
                     .child(body),
             )
@@ -424,9 +446,7 @@ fn overview(snapshot: &ServerSnapshot, cx: &App) -> Div {
 }
 
 fn main() {
-    let address = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:11300".to_string());
+    let override_address = std::env::args().nth(1);
 
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
@@ -450,7 +470,7 @@ fn main() {
             ..Default::default()
         };
         open_window(options, cx, |window, cx| {
-            let dashboard = cx.new(|cx| Dashboard::new(address, window, cx));
+            let dashboard = cx.new(|cx| Dashboard::new(override_address, window, cx));
             cx.new(|cx| Root::new(dashboard, window, cx))
         })
         .detach_and_log_err(cx);
