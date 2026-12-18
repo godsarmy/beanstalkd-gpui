@@ -70,12 +70,27 @@ pub struct Profiles {
     pub entries: Vec<Profile>,
     pub active: Option<usize>,
     #[serde(default)]
+    pub recent: Vec<usize>,
+    #[serde(default)]
     pub appearance: Appearance,
 }
 
 impl Profiles {
     pub fn active_profile(&self) -> Option<&Profile> {
         self.active.and_then(|index| self.entries.get(index))
+    }
+
+    pub fn select(&mut self, index: Option<usize>) {
+        self.active = index;
+        if let Some(index) = index {
+            self.record_recent(index);
+        }
+    }
+
+    fn record_recent(&mut self, index: usize) {
+        self.recent.retain(|previous| *previous != index);
+        self.recent.insert(0, index);
+        self.recent.truncate(3);
     }
 
     pub fn save_profile(&mut self, index: Option<usize>, profile: Profile) -> Result<(), String> {
@@ -100,6 +115,12 @@ impl Profiles {
 
     pub fn remove(&mut self, index: usize) {
         self.entries.remove(index);
+        self.recent.retain(|recent| *recent != index);
+        for recent in &mut self.recent {
+            if *recent > index {
+                *recent -= 1;
+            }
+        }
         self.active = match self.active {
             Some(active) if active == index => None,
             Some(active) if active > index => Some(active - 1),
@@ -134,7 +155,12 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
     {
         return Err("The last-used connection no longer exists.".into());
     }
-    profiles.active = stored.active;
+    for index in stored.recent.into_iter().rev() {
+        if index < profiles.entries.len() {
+            profiles.record_recent(index);
+        }
+    }
+    profiles.select(stored.active);
     profiles.appearance = stored.appearance;
     Ok(profiles)
 }
@@ -165,6 +191,24 @@ mod tests {
         assert!(Profile::from_fields("Local", "[localhost]", "11300").is_err());
         assert!(Profile::from_fields("Local", "localhost", "0").is_err());
         assert!(Profile::from_fields("Local", "localhost", "65536").is_err());
+    }
+
+    #[test]
+    fn records_three_distinct_recent_profiles_and_reindexes_on_removal() {
+        let mut profiles = Profiles::default();
+        for port in 11300..11304 {
+            let profile =
+                Profile::from_fields(&format!("Queue {port}"), "localhost", &port.to_string())
+                    .unwrap();
+            profiles.save_profile(None, profile).unwrap();
+            profiles.select(profiles.active);
+        }
+        assert_eq!(profiles.recent, [3, 2, 1]);
+        profiles.select(Some(2));
+        profiles.select(None);
+        assert_eq!(profiles.recent, [2, 3, 1]);
+        profiles.remove(2);
+        assert_eq!(profiles.recent, [2, 1]);
     }
 
     #[test]

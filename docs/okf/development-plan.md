@@ -21,7 +21,7 @@ Build a native macOS, Windows, and Linux app that connects directly to Beanstalk
 
 ## Run the prototype
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen a closed server. Each tab’s **⋯** button edits or removes the profile. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen one of the last three connections. The menu shows each recent server’s name and address. Each tab’s **⋯** button edits or removes the profile. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 

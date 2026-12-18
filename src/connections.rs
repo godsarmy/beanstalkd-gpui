@@ -37,7 +37,6 @@ pub struct Connections {
     tabs: Vec<ServerTab>,
     active_tab: Option<usize>,
     closing: Option<EntityId>,
-    expanded: bool,
     tab_menu: Option<usize>,
     removing: Option<usize>,
     _appearance_subscription: Subscription,
@@ -83,7 +82,6 @@ impl Connections {
             tabs: Vec::new(),
             active_tab: None,
             closing: None,
-            expanded: false,
             tab_menu: None,
             removing: None,
             _appearance_subscription: appearance_subscription,
@@ -182,9 +180,9 @@ impl Connections {
             Some(index) => self.tabs[index].profile,
             None => None,
         };
-        if self.path.is_ok() && self.profiles.active != profile {
-            let mut updated = self.profiles.clone();
-            updated.active = profile;
+        let mut updated = self.profiles.clone();
+        updated.select(profile);
+        if self.path.is_ok() && updated != self.profiles {
             self.persist(updated, cx);
         }
         cx.notify();
@@ -229,7 +227,6 @@ impl Connections {
 
     fn edit(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = editor;
-        self.expanded = true;
         self.tab_menu = None;
         self.removing = None;
         self.error = None;
@@ -326,7 +323,6 @@ impl Connections {
             );
             self.remember_selection(cx);
         }
-        self.expanded = false;
         self.tab_menu = None;
         self.removing = None;
         self.editor = Editor::Closed;
@@ -382,8 +378,6 @@ impl Connections {
 impl Render for Connections {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-        let active = self.active_tab.and_then(|index| self.tabs[index].profile);
         let mut panel = div()
             .flex()
             .flex_col()
@@ -440,8 +434,8 @@ impl Render for Connections {
                                                 connections.tab_menu = (connections.tab_menu
                                                     != Some(profile))
                                                 .then_some(profile);
-                                                connections.expanded = false;
                                                 connections.removing = None;
+                                                connections.editor = Editor::Closed;
                                                 cx.notify();
                                             }))
                                     }))
@@ -463,17 +457,71 @@ impl Render for Connections {
                             .tooltip("Open or add server")
                             .accessibility_label("Open or add server")
                             .disabled(self.path.is_err())
-                            .on_click(cx.listener(|connections, _, window, cx| {
-                                let show = !connections.expanded;
-                                connections.tab_menu = None;
-                                connections.removing = None;
-                                connections.editor = Editor::Closed;
-                                connections.expanded = show;
-                                if show && connections.profiles.entries.is_empty() {
-                                    connections.edit(Editor::Add, window, cx);
+                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                let owner = cx.weak_entity();
+                                let recent: Vec<_> = self
+                                    .profiles
+                                    .recent
+                                    .iter()
+                                    .filter_map(|&index| {
+                                        self.profiles
+                                            .entries
+                                            .get(index)
+                                            .map(|profile| (index, profile.clone()))
+                                    })
+                                    .collect();
+                                move |menu, _, _| {
+                                    let editor = owner.clone();
+                                    let mut menu =
+                                        menu.item(PopupMenuItem::new("New Connection…").on_click(
+                                            move |_, window, cx| {
+                                                let _ = editor.update(cx, |connections, cx| {
+                                                    connections.edit(Editor::Add, window, cx);
+                                                });
+                                            },
+                                        ));
+                                    if !recent.is_empty() {
+                                        menu = menu.separator();
+                                    }
+                                    for (index, profile) in &recent {
+                                        let index = *index;
+                                        let owner = owner.clone();
+                                        let name = profile.name.clone();
+                                        let address = profile.address();
+                                        let label = format!("{name}, {address}");
+                                        menu = menu.item(
+                                            PopupMenuItem::element(move |_, cx| {
+                                                div()
+                                                    .flex()
+                                                    .w_full()
+                                                    .items_center()
+                                                    .gap_4()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .whitespace_nowrap()
+                                                            .text_ellipsis()
+                                                            .child(name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child(address.clone()),
+                                                    )
+                                            })
+                                            .accessibility_label(label)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = owner.update(cx, |connections, cx| {
+                                                    connections.connect(index, window, cx);
+                                                });
+                                            }),
+                                        );
+                                    }
+                                    menu
                                 }
-                                cx.notify();
-                            })),
+                            }),
                     )
                     .child(
                         Button::new("app-menu")
@@ -627,105 +675,7 @@ impl Render for Connections {
             );
         }
 
-        if self.expanded && matches!(self.editor, Editor::Closed) {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().font_semibold().child("Open Server"))
-                    .child(
-                        Button::new("add-server")
-                            .primary()
-                            .label("New Connection")
-                            .on_click(cx.listener(|connections, _, window, cx| {
-                                connections.edit(Editor::Add, window, cx)
-                            })),
-                    ),
-            );
-            let saved = div()
-                .id("saved-server-list")
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .when(self.profiles.entries.is_empty(), |panel| {
-                    panel.child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("No saved connections"),
-                    )
-                })
-                .children(
-                    self.profiles
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .map(|(index, profile)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(profile.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(muted)
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(profile.address()),
-                                        ),
-                                )
-                                .child(
-                                    Button::new(("connect", index))
-                                        .label(if active == Some(index) {
-                                            "Selected"
-                                        } else {
-                                            "Open Tab"
-                                        })
-                                        .selected(active == Some(index))
-                                        .disabled(active == Some(index))
-                                        .on_click(cx.listener(
-                                            move |connections, _, window, cx| {
-                                                connections.connect(index, window, cx)
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    Button::new(("edit-connection", index))
-                                        .label("Edit")
-                                        .on_click(cx.listener(
-                                            move |connections, _, window, cx| {
-                                                connections.edit(Editor::Edit(index), window, cx);
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    Button::new(("remove-connection", index))
-                                        .label("Remove Saved")
-                                        .on_click(cx.listener(move |connections, _, _, cx| {
-                                            connections.removing = Some(index);
-                                            cx.notify();
-                                        })),
-                                )
-                        }),
-                );
-            panel = panel.child(saved);
-        }
-        if self.expanded && !matches!(self.editor, Editor::Closed) {
+        if !matches!(self.editor, Editor::Closed) {
             panel = panel.child(
                 div()
                     .flex()
