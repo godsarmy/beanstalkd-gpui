@@ -1,4 +1,7 @@
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 use mamenoki::{
     BeanstalkChannel, BeanstalkClient, BeanstalkError, Job, JobStatistics, Statistics,
@@ -194,6 +197,7 @@ pub struct Reservation {
     client: BeanstalkClient,
     pub job: Job,
     pub tube: String,
+    pub expires_at: Instant,
     priority: u32,
 }
 
@@ -219,18 +223,23 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
             Err(BeanstalkError::ReservationTimeout) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
+        // The reservation starts on the server before this reply arrives.
+        let reservation_received_at = Instant::now();
         let stats = client
             .stats_job(job.id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(Some((client, job, stats.priority)))
+        let expires_at =
+            reservation_received_at + Duration::from_secs(u64::from(stats.time_to_run));
+        Ok(Some((client, job, stats.priority, expires_at)))
     }));
     match result {
-        Ok(Some((client, job, priority))) => Ok(Some(Reservation {
+        Ok(Some((client, job, priority, expires_at))) => Ok(Some(Reservation {
             runtime,
             client,
             job,
             tube,
+            expires_at,
             priority,
         })),
         other => {

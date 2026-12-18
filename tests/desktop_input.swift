@@ -87,7 +87,8 @@ if command == "text" {
 } else {
   guard
     let (_, box) = lines.first(where: {
-      $0.0 == target || (target == "rch tubes" && $0.0.hasSuffix(target))
+      $0.0 == target || (target == "Consume" && $0.0 == "Consurne")
+        || (target == "rch tubes" && $0.0.hasSuffix(target))
     })
   else { exit(3) }
   let point = CGPoint(

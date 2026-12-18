@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui_kit::{
     base::{Disableable, StyledExt},
     component::{
@@ -204,6 +206,7 @@ pub struct Worker {
     confirming: bool,
     status: Option<String>,
     task: Option<Task<()>>,
+    expiry_task: Option<Task<()>>,
 }
 
 impl EventEmitter<JobsChanged> for Worker {}
@@ -219,6 +222,7 @@ impl Worker {
             confirming: false,
             status: None,
             task: None,
+            expiry_task: None,
         }
     }
 
@@ -276,6 +280,7 @@ impl Worker {
         let Some(reservation) = self.reservation.take() else {
             return;
         };
+        self.expiry_task = None;
         self.confirming = false;
         self.start(cx, move || {
             if cancel {
@@ -285,6 +290,25 @@ impl Worker {
             }
             .map(WorkerResult::Message)
         });
+    }
+
+    fn hold_reservation(&mut self, reservation: Box<Reservation>, cx: &mut Context<Self>) {
+        let id = reservation.job.id;
+        let remaining = reservation
+            .expires_at
+            .saturating_duration_since(Instant::now());
+        self.reservation = Some(reservation);
+        let timer = cx.background_executor().timer(remaining);
+        self.expiry_task = Some(cx.spawn(async move |worker, cx| {
+            timer.await;
+            let _ = worker.update(cx, |worker, cx| {
+                worker.reservation = None;
+                worker.confirming = false;
+                worker.status = Some(format!("Reservation for job #{id} expired."));
+                cx.emit(JobsChanged);
+                cx.notify();
+            });
+        }));
     }
 
     fn start(
@@ -302,7 +326,7 @@ impl Worker {
                 worker.busy = false;
                 worker.status = match result {
                     Ok(WorkerResult::Consumed(Some(reservation))) => {
-                        worker.reservation = Some(reservation);
+                        worker.hold_reservation(reservation, cx);
                         None
                     }
                     Ok(WorkerResult::Consumed(None)) => {

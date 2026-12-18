@@ -40,8 +40,8 @@ def seed(port):
     except ConnectionRefusedError:
         return False
     with connection, connection.makefile("rwb") as stream:
-        for tube in ("alpha", "bravo"):
-            stream.write(f"use {tube}\r\nput 100 0 900 4\r\ntest\r\n".encode())
+        for tube, ttr in (("alpha", 900), ("bravo", 6)):
+            stream.write(f"use {tube}\r\nput 100 0 {ttr} 4\r\ntest\r\n".encode())
             stream.flush()
             assert stream.readline().startswith(b"USING ")
             assert stream.readline().startswith(b"INSERTED ")
@@ -61,7 +61,7 @@ def state(port, job):
         )
 
 
-def exercise(helper, app_pid, port):
+def exercise(helper, app_pid, port, *, expiry=False):
     def ui(command, *args):
         return subprocess.run(
             [helper, str(app_pid), command, *args],
@@ -79,11 +79,17 @@ def exercise(helper, app_pid, port):
         return all(any(label in line for line in lines) for label in labels)
 
     def click(label):
+        def try_click():
+            result = ui("click", label)
+            if "test window must be in front" in result.stderr:
+                ui("activate").check_returncode()
+                return False
+            if result.returncode not in (0, 3):
+                result.check_returncode()
+            return result.returncode == 0
+
         try:
-            eventually(
-                lambda: ui("click", label).returncode == 0,
-                f"Missing UI control: {label}",
-            )
+            eventually(try_click, f"Missing UI control: {label}")
         except AssertionError as error:
             raise AssertionError(
                 f"{error}\nVisible text:\n{ui('text').stdout}"
@@ -93,6 +99,26 @@ def exercise(helper, app_pid, port):
         lambda: ui("activate").returncode == 0, "Could not activate the test window"
     )
     eventually(lambda: visible("alpha", "bravo"), "Test tubes did not appear")
+    if expiry:
+        click("bravo")
+        click("Consume")
+        eventually(lambda: state(port, 2) == "reserved", "Job #2 was not reserved")
+        click("bravo")
+        eventually(
+            lambda: visible(" job"), "Collapsed tube lost its reservation indicator"
+        )
+        eventually(lambda: state(port, 2) == "ready", "Job #2 did not expire")
+        eventually(
+            lambda: visible("Tubes") and not visible(" job"),
+            "Expired reservation indicator did not clear",
+        )
+        click("bravo")
+        click("Consume")
+        eventually(
+            lambda: state(port, 2) == "reserved", "Could not consume after expiry"
+        )
+        return
+
     click("alpha")
     click("Consume")
     eventually(lambda: state(port, 1) == "reserved", "Job #1 was not reserved")
@@ -170,10 +196,11 @@ def main():
 
             eventually(server_listening, "Beanstalkd did not start")
             assert seed(port), "Could not connect to the isolated Beanstalkd"
-            with process(
-                str(ROOT / "target/debug/beanstalkd-gpui"), f"127.0.0.1:{port}"
-            ) as app:
-                exercise(helper, app.pid, port)
+            for expiry in (False, True):
+                with process(
+                    str(ROOT / "target/debug/beanstalkd-gpui"), f"127.0.0.1:{port}"
+                ) as app:
+                    exercise(helper, app.pid, port, expiry=expiry)
     print("Desktop reservation flow passed")
 
 
