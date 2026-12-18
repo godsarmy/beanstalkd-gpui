@@ -21,6 +21,19 @@ pub fn payload_panel(id: &'static str, payload: &str, cx: &App) -> Div {
 
 pub fn payload_body(id: &'static str, payload: &str, cx: &App) -> Div {
     let (text, truncated) = payload_preview(payload);
+    let theme = cx.theme();
+    let content = if text.is_empty() {
+        div()
+            .font_family(theme.font_family.clone())
+            .italic()
+            .text_color(theme.muted_foreground)
+            .child("Empty payload")
+    } else {
+        div()
+            .font_family(theme.mono_font_family.clone())
+            .child(text.to_owned())
+    };
+
     div()
         .flex()
         .flex_col()
@@ -33,17 +46,10 @@ pub fn payload_body(id: &'static str, payload: &str, cx: &App) -> Div {
                 .overflow_y_scroll()
                 .rounded_md()
                 .border_1()
-                .border_color(cx.theme().border)
+                .border_color(theme.border)
                 .p_2()
                 .text_sm()
-                .child(
-                    if text.is_empty() {
-                        "Empty payload"
-                    } else {
-                        text
-                    }
-                    .to_string(),
-                ),
+                .child(content),
         )
         .when(truncated, |panel| panel.child("Preview truncated."))
 }
