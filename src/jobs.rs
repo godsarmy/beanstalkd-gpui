@@ -384,14 +384,12 @@ impl Render for Worker {
                                 .label("Defer")
                                 .on_click(cx.listener(|worker, _, _, cx| worker.finish(false, cx))),
                         )
-                        .child(
-                            Button::new("cancel-reserved")
-                                .label("Cancel Message")
-                                .on_click(cx.listener(|worker, _, _, cx| {
-                                    worker.confirming = true;
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(Button::new("cancel-reserved").label("Delete Job").on_click(
+                            cx.listener(|worker, _, _, cx| {
+                                worker.confirming = true;
+                                cx.notify();
+                            }),
+                        )),
                 )
                 .children(self.confirming.then(|| {
                     div()
