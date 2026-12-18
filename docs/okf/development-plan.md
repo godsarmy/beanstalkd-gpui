@@ -25,6 +25,12 @@ Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In ano
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
+## App icon and packaging
+
+On macOS, run `./scripts/package-macos.sh` to build `target/macos/Beanstalkd GPUI.app` for the host architecture. The script generates the bundle’s `.icns` from the [shared SVG](../../assets/app-icon.svg) and signs the bundle locally with an ad hoc signature.
+
+Use the same SVG as the source for a multi-size `.ico` when adding Windows packaging and as the scalable launcher icon when adding a Linux package.
+
 ## Milestone tracker
 
 Check an item when its acceptance condition passes. Add a PR, CI run, or release link to the item when available.
