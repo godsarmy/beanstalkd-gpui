@@ -203,7 +203,6 @@ pub struct Worker {
     delay: Entity<InputState>,
     reservation: Option<Box<Reservation>>,
     busy: bool,
-    confirming: bool,
     status: Option<String>,
     task: Option<Task<()>>,
     expiry_task: Option<Task<()>>,
@@ -219,7 +218,6 @@ impl Worker {
             delay: field("30", window, cx),
             reservation: None,
             busy: false,
-            confirming: false,
             status: None,
             task: None,
             expiry_task: None,
@@ -266,6 +264,49 @@ impl Worker {
         });
     }
 
+    fn confirm_delete(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let worker = cx.weak_entity();
+        let cancel_focus = cx.focus_handle();
+        let delete_focus = cx.focus_handle();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let worker = worker.clone();
+            dialog
+                .title(format!("Permanently delete job #{id}?"))
+                .close_button(false)
+                .overlay_closable(false)
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-delete")
+                                .label("Cancel")
+                                .track_focus(&cancel_focus)
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("confirm-reserved-delete")
+                                .danger()
+                                .label("Delete Job")
+                                .track_focus(&delete_focus)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = worker.update(cx, |worker, cx| {
+                                        if worker
+                                            .reservation
+                                            .as_ref()
+                                            .is_some_and(|reservation| reservation.job.id == id)
+                                        {
+                                            worker.finish(true, cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn finish(&mut self, cancel: bool, cx: &mut Context<Self>) {
         let delay = if cancel {
             0
@@ -281,7 +322,6 @@ impl Worker {
             return;
         };
         self.expiry_task = None;
-        self.confirming = false;
         self.start(cx, move || {
             if cancel {
                 reservation.cancel()
@@ -303,7 +343,6 @@ impl Worker {
             timer.await;
             let _ = worker.update(cx, |worker, cx| {
                 worker.reservation = None;
-                worker.confirming = false;
                 worker.status = Some(format!("Reservation for job #{id} expired."));
                 cx.emit(JobsChanged);
                 cx.notify();
@@ -384,35 +423,12 @@ impl Render for Worker {
                                 .label("Defer")
                                 .on_click(cx.listener(|worker, _, _, cx| worker.finish(false, cx))),
                         )
-                        .child(Button::new("cancel-reserved").label("Delete Job").on_click(
-                            cx.listener(|worker, _, _, cx| {
-                                worker.confirming = true;
-                                cx.notify();
+                        .child(Button::new("delete-reserved").label("Delete Job").on_click(
+                            cx.listener(move |worker, _, window, cx| {
+                                worker.confirm_delete(id, window, cx);
                             }),
                         )),
                 )
-                .children(self.confirming.then(|| {
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(format!("Delete reserved job #{id}?"))
-                        .child(
-                            Button::new("confirm-reserved-delete")
-                                .danger()
-                                .label("Delete")
-                                .on_click(cx.listener(|worker, _, _, cx| worker.finish(true, cx))),
-                        )
-                        .child(
-                            Button::new("keep-reserved")
-                                .label("Keep")
-                                .on_click(cx.listener(|worker, _, _, cx| {
-                                    worker.confirming = false;
-                                    cx.notify();
-                                })),
-                        )
-                }))
                 .child(preview::payload_panel(
                     "reserved-payload",
                     &reservation.job.payload,
