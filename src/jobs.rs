@@ -3,7 +3,9 @@ use gpui_kit::{
     component::{
         ActiveTheme, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogId,
         input::{Input, InputState, Textarea, TextareaState},
+        notification::Notification,
     },
     *,
 };
@@ -30,20 +32,23 @@ pub fn open_composer(
         priority: field("1024", window, cx),
         delay: field("0", window, cx),
         ttr: field("60", window, cx),
-        status: None,
+        error: None,
+        dialog_id: None,
         busy: false,
         task: None,
         on_change: Box::new(on_change),
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    let view = composer.clone();
+    let id = window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title("Send Message")
             .width(px(480.))
             .close_button(false)
             .keyboard(false)
             .overlay_closable(false)
-            .child(composer.clone())
+            .child(view.clone())
     });
+    composer.update(cx, |composer, _| composer.dialog_id = Some(id));
 }
 
 fn field(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
@@ -57,14 +62,15 @@ struct Composer {
     priority: Entity<InputState>,
     delay: Entity<InputState>,
     ttr: Entity<InputState>,
-    status: Option<Result<String, String>>,
+    error: Option<String>,
+    dialog_id: Option<DialogId>,
     busy: bool,
     task: Option<Task<()>>,
     on_change: ChangeCallback,
 }
 
 impl Composer {
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -72,7 +78,7 @@ impl Composer {
         let (Ok(priority), Ok(delay), Ok(time_to_run @ 1..)) =
             (read(&self.priority), read(&self.delay), read(&self.ttr))
         else {
-            self.status = Some(Err("Enter whole numbers for priority and delay, and at least 1 second for time to run.".into()));
+            self.error = Some("Enter whole numbers for priority and delay, and at least 1 second for time to run.".into());
             cx.notify();
             return;
         };
@@ -80,7 +86,7 @@ impl Composer {
         let payload = self.payload.read(cx).value().to_string();
         let address = self.address.clone();
         self.busy = true;
-        self.status = None;
+        self.error = None;
         cx.notify();
         let work = cx.background_spawn(async move {
             server::send(
@@ -94,13 +100,21 @@ impl Composer {
                 },
             )
         });
-        self.task = Some(cx.spawn(async move |composer, cx| {
+        self.task = Some(cx.spawn_in(window, async move |composer, cx| {
             let result = work.await;
-            let _ = composer.update(cx, |composer, cx| {
-                composer.busy = false;
-                composer.status = Some(result);
-                (composer.on_change)(cx);
-                cx.notify();
+            let _ = composer.update_in(cx, |composer, window, cx| match result {
+                Ok(message) => {
+                    (composer.on_change)(cx);
+                    if let Some(id) = composer.dialog_id {
+                        window.close_dialog_by_id(id, cx);
+                    }
+                    window.push_notification(Notification::success(message), cx);
+                }
+                Err(error) => {
+                    composer.busy = false;
+                    composer.error = Some(error);
+                    cx.notify();
+                }
             });
         }));
     }
@@ -109,7 +123,7 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let sent = matches!(self.status, Some(Ok(_)));
+        let error_color = cx.theme().danger;
         div()
             .flex()
             .flex_col()
@@ -123,19 +137,19 @@ impl Render for Composer {
             .child(
                 div()
                     .child("Tube")
-                    .child(Input::new(&self.tube).disabled(self.busy || sent)),
+                    .child(Input::new(&self.tube).disabled(self.busy)),
             )
             .child(
                 div()
                     .child("Payload")
-                    .child(Textarea::new(&self.payload).disabled(self.busy || sent)),
+                    .child(Textarea::new(&self.payload).disabled(self.busy)),
             )
             .child(
                 div().flex().gap_3().children(
                     [
                         ("Priority", &self.priority),
-                        ("Delay (seconds)", &self.delay),
-                        ("Time to run (seconds)", &self.ttr),
+                        ("Delay (s)", &self.delay),
+                        ("Time to run (s)", &self.ttr),
                     ]
                     .map(|(label, field)| {
                         div()
@@ -143,15 +157,15 @@ impl Render for Composer {
                             .min_w_0()
                             .text_sm()
                             .child(label)
-                            .child(Input::new(field).disabled(self.busy || sent))
+                            .child(Input::new(field).disabled(self.busy))
                     }),
                 ),
             )
-            .children(self.status.as_ref().map(|result| {
-                div().text_sm().child(match result {
-                    Ok(message) | Err(message) => message.clone(),
-                })
-            }))
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|error| div().text_sm().text_color(error_color).child(error.clone())),
+            )
             .child(
                 div()
                     .flex()
@@ -159,17 +173,19 @@ impl Render for Composer {
                     .gap_2()
                     .child(
                         Button::new("close-composer")
-                            .label(if sent { "Done" } else { "Close" })
+                            .label("Close")
                             .disabled(self.busy)
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .children((!sent).then(|| {
+                    .child(
                         Button::new("send-job")
                             .primary()
                             .label(if self.busy { "Sending…" } else { "Send" })
                             .disabled(self.busy)
-                            .on_click(cx.listener(|composer, _, _, cx| composer.send(cx)))
-                    })),
+                            .on_click(
+                                cx.listener(|composer, _, window, cx| composer.send(window, cx)),
+                            ),
+                    ),
             )
     }
 }
