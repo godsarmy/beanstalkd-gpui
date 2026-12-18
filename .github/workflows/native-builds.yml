@@ -81,7 +81,7 @@ jobs:
         run: |
           ./scripts/package-macos.sh
           bundle="target/macos/Beanstalkd GPUI.app"
-          lipo -verify_arch arm64 "$bundle/Contents/MacOS/beanstalkd-gpui"
+          lipo "$bundle/Contents/MacOS/beanstalkd-gpui" -verify_arch arm64
           codesign --verify --strict "$bundle"
           mkdir -p dist
           ditto -c -k --keepParent "$bundle" "dist/$ARTIFACT.zip"
