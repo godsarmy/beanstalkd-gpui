@@ -206,6 +206,12 @@ impl Dashboard {
             .iter()
             .filter(|tube| tube.name.to_ascii_lowercase().contains(&query))
             .collect();
+        let worker = self.worker.read(cx);
+        let worker_tube = worker.tube().map(str::to_owned);
+        let activity = worker.activity_label();
+        let hidden_worker = worker_tube
+            .as_deref()
+            .filter(|name| !matching.iter().any(|tube| tube.name == *name));
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted_foreground;
@@ -251,6 +257,7 @@ impl Dashboard {
                     .children(matching.into_iter().map(|tube| {
                         let name = tube.name.clone();
                         let is_selected = self.selected_tube.as_deref() == Some(&tube.name);
+                        let owns_worker = worker_tube.as_deref() == Some(tube.name.as_str());
                         let counts = tube.stats.as_ref().ok().map(|stats| {
                             [
                                 stats.jobs_ready,
@@ -265,16 +272,28 @@ impl Dashboard {
                             .border_color(border)
                             .when(is_selected, |row| row.bg(selection))
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Button::new(SharedString::from(format!("tube:{name}")))
-                                        .ghost()
-                                        .w_full()
-                                        .label(name.clone())
-                                        .selected(is_selected)
-                                        .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                            dashboard.select_tube(&name, cx);
-                                        })),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Button::new(SharedString::from(format!("tube:{name}")))
+                                            .ghost()
+                                            .w_full()
+                                            .label(name.clone())
+                                            .selected(is_selected)
+                                            .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                                dashboard.select_tube(&name, cx);
+                                            })),
+                                    )
+                                    .when(!is_selected && owns_worker, |cell| {
+                                        cell.children(activity.as_ref().map(|label| {
+                                            div()
+                                                .px_2()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(label.clone())
+                                        }))
+                                    }),
                             )
                             .children((0..4).map(|index| {
                                 count_cell(counts.map_or_else(
@@ -285,13 +304,23 @@ impl Dashboard {
 
                         div().child(row).when(is_selected, |row| {
                             row.child(tube_details(tube, cx))
-                                .child(self.job_inspector(cx))
+                                .child(self.job_inspector(owns_worker, cx))
                         })
                     })),
             )
+            .children(hidden_worker.map(|tube| self.tube_worker_fallback(tube)))
     }
 
-    fn job_inspector(&self, cx: &mut Context<Self>) -> Div {
+    fn tube_worker_fallback(&self, tube: &str) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_semibold().child(format!("Tube {tube}")))
+            .child(self.worker.clone())
+    }
+
+    fn job_inspector(&self, owns_worker: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let panel = div()
             .flex()
@@ -337,7 +366,7 @@ impl Dashboard {
                     ),
             );
 
-        let panel = panel.child(self.worker.clone());
+        let panel = panel.when(owns_worker, |panel| panel.child(self.worker.clone()));
 
         match &self.peek {
             PeekState::Idle => panel,
@@ -501,13 +530,6 @@ impl Render for Dashboard {
             .when_some(self.snapshot.as_ref(), |body, snapshot| {
                 body.child(overview(snapshot, cx))
             })
-            .when(
-                self.selected_tube.as_ref().is_none_or(|tube| {
-                    let query = self.search.read(cx).value().trim().to_ascii_lowercase();
-                    !tube.to_ascii_lowercase().contains(&query)
-                }) || self.snapshot.is_none(),
-                |body| body.child(self.worker.clone()),
-            )
             .when_some(self.snapshot.as_ref(), |body, snapshot| {
                 body.child(
                     div()
@@ -516,6 +538,16 @@ impl Render for Dashboard {
                         .border_color(cx.theme().border)
                         .child(self.tube_table(snapshot, cx)),
                 )
+            })
+            .when(self.snapshot.is_none(), |body| {
+                body.children(self.worker.read(cx).tube().map(|tube| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().font_semibold().child("Tubes"))
+                        .child(self.tube_worker_fallback(tube))
+                }))
             })
             .child(self.lookup.clone());
 

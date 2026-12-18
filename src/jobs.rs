@@ -197,6 +197,7 @@ enum WorkerResult {
 
 pub struct Worker {
     address: String,
+    tube: Option<String>,
     delay: Entity<InputState>,
     reservation: Option<Box<Reservation>>,
     busy: bool,
@@ -211,6 +212,7 @@ impl Worker {
     pub fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             address,
+            tube: None,
             delay: field("30", window, cx),
             reservation: None,
             busy: false,
@@ -230,6 +232,20 @@ impl Worker {
         }
     }
 
+    pub fn tube(&self) -> Option<&str> {
+        self.tube.as_deref()
+    }
+
+    pub fn activity_label(&self) -> Option<String> {
+        if let Some(reservation) = &self.reservation {
+            Some(format!("Reserved job #{}", reservation.job.id))
+        } else if self.busy {
+            Some("Working…".into())
+        } else {
+            None
+        }
+    }
+
     pub fn can_consume(&self) -> bool {
         !self.busy && self.reservation.is_none()
     }
@@ -238,6 +254,7 @@ impl Worker {
         if !self.can_consume() {
             return;
         }
+        self.tube = Some(tube.clone());
         let address = self.address.clone();
         self.start(cx, move || {
             server::consume(&address, tube)
