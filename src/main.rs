@@ -22,6 +22,23 @@ use gpui_kit::{
 use server::{JobQueue, ServerSnapshot, TubeSnapshot};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const TUBE_COLUMNS: [(&str, &str); 6] = [
+    ("Ready", "Available for a worker to reserve."),
+    (
+        "Urgent",
+        "Ready jobs with priority below 1024. Included in Ready.",
+    ),
+    ("Reserved", "Picked up by a worker."),
+    ("Delayed", "Waiting for their delay to expire."),
+    (
+        "Buried",
+        "Held until kicked back into the ready queue or deleted.",
+    ),
+    (
+        "Total",
+        "Jobs created in this tube since the server started, including deleted jobs.",
+    ),
+];
 
 enum PeekState {
     Idle,
@@ -41,6 +58,7 @@ struct Dashboard {
     lookup: Entity<lookup::JobLookup>,
     worker: Entity<jobs::Worker>,
     selected_tube: Option<String>,
+    show_tube_columns: bool,
     peek: PeekState,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
@@ -78,6 +96,7 @@ impl Dashboard {
             lookup,
             worker,
             selected_tube: None,
+            show_tube_columns: false,
             peek: PeekState::Idle,
             peek_task: None,
             _search_subscription: subscription,
@@ -229,8 +248,44 @@ impl Dashboard {
                     .justify_between()
                     .gap_3()
                     .child(div().font_semibold().child(heading))
-                    .child(div().w(px(200.)).child(Input::new(&self.search))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().w(px(200.)).child(Input::new(&self.search)))
+                            .child(
+                                Button::new("tube-column-help")
+                                    .ghost()
+                                    .label("?")
+                                    .tooltip("Explain tube counts")
+                                    .selected(self.show_tube_columns)
+                                    .on_click(cx.listener(|dashboard, _, _, cx| {
+                                        dashboard.show_tube_columns = !dashboard.show_tube_columns;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
+            .when(self.show_tube_columns, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .border_1()
+                        .border_color(border)
+                        .rounded_md()
+                        .p_3()
+                        .text_sm()
+                        .text_color(muted)
+                        .children(
+                            TUBE_COLUMNS.map(|(label, meaning)| {
+                                div().child(format!("{label} — {meaning}"))
+                            }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -243,8 +298,8 @@ impl Dashboard {
                             .text_color(muted)
                             .border_b_1()
                             .border_color(border)
-                            .child(div().flex_1().min_w_0().child("Tube"))
-                            .children(["Ready", "Reserved", "Delayed", "Buried"].map(count_cell)),
+                            .child(tube_name_cell().child(div().px_2().child("Tube")))
+                            .children(TUBE_COLUMNS.map(|(label, _)| count_cell(label))),
                     )
                     .when(matching.is_empty(), |table| {
                         let message = if snapshot.tubes.is_empty() {
@@ -261,10 +316,13 @@ impl Dashboard {
                         let counts = tube.stats.as_ref().ok().map(|stats| {
                             [
                                 stats.jobs_ready,
+                                stats.jobs_urgent,
                                 stats.jobs_reserved,
                                 stats.jobs_delayed,
                                 stats.jobs_buried,
+                                stats.total_jobs,
                             ]
+                            .map(|count| count.to_string())
                         });
 
                         let row = table_row()
@@ -272,14 +330,14 @@ impl Dashboard {
                             .border_color(border)
                             .when(is_selected, |row| row.bg(selection))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
+                                tube_name_cell()
                                     .child(
                                         Button::new(SharedString::from(format!("tube:{name}")))
                                             .ghost()
-                                            .w_full()
+                                            .max_w_full()
+                                            .px_2()
                                             .label(name.clone())
+                                            .tooltip(name.clone())
                                             .selected(is_selected)
                                             .on_click(cx.listener(move |dashboard, _, _, cx| {
                                                 dashboard.select_tube(&name, cx);
@@ -295,12 +353,11 @@ impl Dashboard {
                                         }))
                                     }),
                             )
-                            .children((0..4).map(|index| {
-                                count_cell(counts.map_or_else(
-                                    || "—".to_string(),
-                                    |values| values[index].to_string(),
-                                ))
-                            }));
+                            .children(
+                                counts
+                                    .unwrap_or_else(|| TUBE_COLUMNS.map(|_| "—".to_string()))
+                                    .map(count_cell),
+                            );
 
                         div().child(row).when(is_selected, |row| {
                             row.child(tube_details(tube, cx))
@@ -389,13 +446,23 @@ impl Dashboard {
 }
 
 fn table_row() -> Div {
-    div().flex().items_center().gap_2().px_3().py_2().text_sm()
+    div().flex().items_center().gap_1().px_3().py_2().text_sm()
+}
+
+fn tube_name_cell() -> Div {
+    div()
+        .w(relative(0.25))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_start()
 }
 
 fn count_cell(label: impl Into<SharedString>) -> Div {
     div()
-        .w(px(72.))
-        .flex_shrink_0()
+        .flex_1()
+        .min_w(px(64.))
+        .whitespace_nowrap()
         .text_right()
         .child(label.into())
 }
@@ -413,7 +480,6 @@ fn tube_details(tube: &TubeSnapshot, cx: &App) -> Div {
 
     match &tube.stats {
         Ok(stats) => panel.child(div().flex().flex_wrap().gap_4().text_sm().children([
-            format!("Total jobs: {}", stats.total_jobs),
             format!("Watching: {}", stats.watching),
             format!("Waiting: {}", stats.waiting),
             format!("Using: {}", stats.using),
