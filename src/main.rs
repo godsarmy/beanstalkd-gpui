@@ -15,11 +15,31 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         switch::Switch,
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
 };
 use server::{JobQueue, ServerSnapshot, TubeSnapshot};
+
+assets::icon_assets!(ReservationIcons, [Bookmark]);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(icon) = ReservationIcons.load(path)? {
+            return Ok(Some(icon));
+        }
+        assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = assets::Assets.list(path)?;
+        paths.extend(ReservationIcons.list(path)?);
+        Ok(paths)
+    }
+}
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const TUBE_COLUMNS: [(&str, &str); 6] = [
@@ -227,7 +247,8 @@ impl Dashboard {
             .collect();
         let worker = self.worker.read(cx);
         let worker_tube = worker.tube().map(str::to_owned);
-        let activity = worker.activity_label();
+        let reserved_job_id = worker.reserved_job_id();
+        let working = reserved_job_id.is_none() && !worker.can_consume();
         let hidden_worker = worker_tube
             .as_deref()
             .filter(|name| !matching.iter().any(|tube| tube.name == *name));
@@ -332,25 +353,51 @@ impl Dashboard {
                             .child(
                                 tube_name_cell()
                                     .child(
-                                        Button::new(SharedString::from(format!("tube:{name}")))
-                                            .ghost()
+                                        div()
+                                            .flex()
+                                            .items_center()
                                             .max_w_full()
-                                            .px_2()
-                                            .label(name.clone())
-                                            .tooltip(name.clone())
-                                            .selected(is_selected)
-                                            .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                                dashboard.select_tube(&name, cx);
-                                            })),
-                                    )
-                                    .when(!is_selected && owns_worker, |cell| {
-                                        cell.children(activity.as_ref().map(|label| {
-                                            div()
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "tube:{name}"
+                                                )))
+                                                .ghost()
+                                                .min_w_0()
                                                 .px_2()
-                                                .text_sm()
-                                                .text_color(muted)
-                                                .child(label.clone())
-                                        }))
+                                                .label(name.clone())
+                                                .tooltip(name.clone())
+                                                .selected(is_selected)
+                                                .on_click(cx.listener(
+                                                    move |dashboard, _, _, cx| {
+                                                        dashboard.select_tube(&name, cx);
+                                                    },
+                                                )),
+                                            )
+                                            .when_some(
+                                                reserved_job_id.filter(|_| owns_worker),
+                                                |row, id| {
+                                                    row.child(
+                                                        div()
+                                                            .id("tube-reservation")
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .size(px(18.))
+                                                            .text_color(muted)
+                                                            .child(assets::IconName::Bookmark)
+                                                            .tooltip(move |window, cx| {
+                                                                Tooltip::new(format!(
+                                                                    "job #{id} reserved"
+                                                                ))
+                                                                .build(window, cx)
+                                                            }),
+                                                    )
+                                                },
+                                            ),
+                                    )
+                                    .when(!is_selected && owns_worker && working, |cell| {
+                                        cell.child(div().px_2().text_color(muted).child("Working…"))
                                     }),
                             )
                             .children(
@@ -686,7 +733,7 @@ fn overview(snapshot: &ServerSnapshot, cx: &App) -> Div {
 fn main() {
     let override_address = std::env::args().nth(1);
 
-    application().with_assets(assets::Assets).run(move |cx| {
+    application().with_assets(AppAssets).run(move |cx| {
         init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

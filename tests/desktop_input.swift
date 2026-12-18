@@ -91,9 +91,11 @@ if command == "text" {
         || (target == "rch tubes" && $0.0.hasSuffix(target))
     })
   else { exit(3) }
-  let point = CGPoint(
-    x: bounds.minX + box.midX * bounds.width, y: bounds.minY + (1 - box.midY) * bounds.height)
-  for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+  let hover = command == "hover-reservation"
+  let x = hover ? box.maxX * bounds.width + 17 : box.midX * bounds.width
+  let point = CGPoint(x: bounds.minX + x, y: bounds.minY + (1 - box.midY) * bounds.height)
+  let events: [CGEventType] = hover ? [.mouseMoved] : [.mouseMoved, .leftMouseDown, .leftMouseUp]
+  for kind in events {
     CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)?
       .post(tap: .cghidEventTap)
     usleep(100000)

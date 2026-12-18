@@ -95,6 +95,10 @@ def exercise(helper, app_pid, port, *, expiry=False):
                 f"{error}\nVisible text:\n{ui('text').stdout}"
             ) from error
 
+    def reservation_tooltip(tube, job):
+        ui("hover-reservation", tube).check_returncode()
+        return visible(f"job #{job} reserved")
+
     eventually(
         lambda: ui("activate").returncode == 0, "Could not activate the test window"
     )
@@ -105,11 +109,12 @@ def exercise(helper, app_pid, port, *, expiry=False):
         eventually(lambda: state(port, 2) == "reserved", "Job #2 was not reserved")
         click("bravo")
         eventually(
-            lambda: visible(" job"), "Collapsed tube lost its reservation indicator"
+            lambda: reservation_tooltip("bravo", 2),
+            "Collapsed tube lost its reservation tooltip",
         )
         eventually(lambda: state(port, 2) == "ready", "Job #2 did not expire")
         eventually(
-            lambda: visible("Tubes") and not visible(" job"),
+            lambda: visible("Tubes") and not reservation_tooltip("bravo", 2),
             "Expired reservation indicator did not clear",
         )
         click("bravo")
@@ -125,10 +130,13 @@ def exercise(helper, app_pid, port, *, expiry=False):
 
     eventually(lambda: visible("Defer"), "The reservation controls did not appear")
     click("alpha")
-    eventually(lambda: visible(" job"), "Collapsed tube lost its reservation indicator")
+    eventually(
+        lambda: reservation_tooltip("alpha", 1),
+        "Collapsed tube lost its reservation tooltip",
+    )
     click("bravo")
     eventually(
-        lambda: visible(" job", "Peek Ready"),
+        lambda: visible("Peek Ready") and reservation_tooltip("alpha", 1),
         "Opening the other tube moved the reservation",
     )
 

@@ -238,14 +238,10 @@ impl Worker {
         self.tube.as_deref()
     }
 
-    pub fn activity_label(&self) -> Option<String> {
-        if let Some(reservation) = &self.reservation {
-            Some(format!("Reserved job #{}", reservation.job.id))
-        } else if self.busy {
-            Some("Working…".into())
-        } else {
-            None
-        }
+    pub fn reserved_job_id(&self) -> Option<u64> {
+        self.reservation
+            .as_ref()
+            .map(|reservation| reservation.job.id)
     }
 
     pub fn can_consume(&self) -> bool {
