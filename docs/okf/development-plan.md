@@ -44,7 +44,7 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 - [x] Save, edit, and remove named host and port profiles. Restore the last-used profile on startup and reset tube selection and job results when switching servers.
 - [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
 - [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
-- [ ] Add optional polling. Prevent overlapping refreshes and discard stale results when switching servers or tubes.
+- [x] Add optional five-second auto-refresh, off at startup. Keep the selected tube and preview visible during refresh. Run one refresh at a time and discard results from a previous connection.
 - [ ] Verify empty, disconnected, loading, and reconnect states against a real server.
 
 ### M3 · Inspect jobs and ship the first public release

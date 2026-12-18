@@ -4,6 +4,8 @@ mod preview;
 mod profiles;
 mod server;
 
+use std::time::Duration;
+
 use connections::{ConnectionChanged, Connections};
 use gpui_kit::{
     base::{Disableable, Selectable, StyledExt},
@@ -11,17 +13,14 @@ use gpui_kit::{
         ActiveTheme, Root,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        switch::Switch,
     },
     prelude::FluentBuilder,
     *,
 };
 use server::{JobQueue, ServerSnapshot, TubeSnapshot};
 
-enum ConnectionState {
-    Loading,
-    Connected(Box<ServerSnapshot>),
-    Failed(String),
-}
+const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 enum PeekState {
     Idle,
@@ -31,7 +30,11 @@ enum PeekState {
 
 struct Dashboard {
     address: String,
-    state: ConnectionState,
+    snapshot: Option<ServerSnapshot>,
+    refresh_error: Option<String>,
+    refreshing: bool,
+    connection_revision: u64,
+    poll_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
     connections: Entity<Connections>,
@@ -60,7 +63,11 @@ impl Dashboard {
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let mut dashboard = Self {
             address,
-            state: ConnectionState::Loading,
+            snapshot: None,
+            refresh_error: None,
+            refreshing: false,
+            connection_revision: 0,
+            poll_task: None,
             refresh_task: None,
             search,
             connections,
@@ -77,37 +84,75 @@ impl Dashboard {
 
     fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
         self.address = address.to_string();
+        self.connection_revision += 1;
+        self.snapshot = None;
+        self.refresh_error = None;
         self.selected_tube = None;
+        self.reset_peek();
         self.lookup
             .update(cx, |lookup, cx| lookup.switch_connection(address, cx));
         self.refresh(cx);
+        cx.notify();
+    }
+
+    fn set_auto_refresh(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled == self.poll_task.is_some() {
+            return;
+        }
+        self.poll_task = enabled.then(|| {
+            cx.spawn(async move |dashboard, cx| {
+                loop {
+                    cx.background_executor().timer(POLL_INTERVAL).await;
+                    if dashboard
+                        .update(cx, |dashboard, cx| dashboard.refresh(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.reset_peek();
-        self.state = ConnectionState::Loading;
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
         cx.notify();
 
         let address = self.address.clone();
+        let revision = self.connection_revision;
         let fetch = cx.background_spawn(async move { server::snapshot(&address) });
         self.refresh_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
-                dashboard.state = match result {
+                dashboard.refreshing = false;
+                if revision != dashboard.connection_revision {
+                    // Wait for the previous request to finish before contacting the new server.
+                    dashboard.refresh(cx);
+                    return;
+                }
+
+                match result {
                     Ok(snapshot) => {
                         if dashboard.selected_tube.as_ref().is_some_and(|selected| {
                             !snapshot.tubes.iter().any(|tube| tube.name == *selected)
                         }) {
                             dashboard.selected_tube = None;
+                            dashboard.reset_peek();
                         }
-                        ConnectionState::Connected(Box::new(snapshot))
+                        dashboard.snapshot = Some(snapshot);
+                        dashboard.refresh_error = None;
                     }
-                    Err(error) => ConnectionState::Failed(error),
-                };
+                    Err(error) => dashboard.refresh_error = Some(error),
+                }
                 cx.notify();
             });
         }));
     }
+
     fn select_tube(&mut self, name: &str, cx: &mut Context<Self>) {
         self.reset_peek();
         self.selected_tube =
@@ -348,34 +393,59 @@ impl Render for Dashboard {
                     ),
             )
             .child(
-                Button::new("refresh")
-                    .primary()
-                    .label("Refresh")
-                    .disabled(matches!(self.state, ConnectionState::Loading))
-                    .on_click(cx.listener(|dashboard, _, _, cx| dashboard.refresh(cx))),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Switch::new("auto-refresh")
+                            .label("Auto-refresh")
+                            .checked(self.poll_task.is_some())
+                            .tooltip("Refresh server and tube counts every five seconds.")
+                            .on_change(cx.listener(|dashboard, enabled, _, cx| {
+                                dashboard.set_auto_refresh(*enabled, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("refresh")
+                            .primary()
+                            .label(if self.refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            })
+                            .disabled(self.refreshing)
+                            .on_click(cx.listener(|dashboard, _, _, cx| dashboard.refresh(cx))),
+                    ),
             );
 
-        let body = match &self.state {
-            ConnectionState::Loading => div().p_5().child("Loading server stats and tubes…"),
-            ConnectionState::Failed(error) => div()
-                .p_5()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().font_semibold().child("Could not load server"))
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(error.clone()),
-                ),
-            ConnectionState::Connected(snapshot) => div()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .p_5()
-                .child(overview(snapshot, cx))
-                .child(self.tube_table(snapshot, cx)),
-        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .p_5()
+            .children(self.refresh_error.as_ref().map(|error| {
+                let title = if self.snapshot.is_some() {
+                    "Refresh failed. Showing the last successful update."
+                } else {
+                    "Could not load server"
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().font_semibold().child(title))
+                    .child(error.clone())
+            }))
+            .when(
+                self.snapshot.is_none() && self.refresh_error.is_none(),
+                |body| body.child("Loading server stats and tubes…"),
+            )
+            .when_some(self.snapshot.as_ref(), |body, snapshot| {
+                body.child(overview(snapshot, cx))
+                    .child(self.tube_table(snapshot, cx))
+            });
 
         div()
             .flex()
