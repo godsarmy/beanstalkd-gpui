@@ -21,7 +21,7 @@ Build a native macOS, Windows, and Linux app that connects directly to Beanstalk
 
 ## Run the prototype
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Open **Connections** to save and switch between named endpoints. The last-used profile opens on startup. Use `cargo run --locked -- HOST:PORT` to start with a temporary endpoint. Profiles are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen a closed server. Each tab’s **⋯** button edits or removes the profile. The gear opens appearance settings, Beanstalkd help, and About. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -41,10 +41,10 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 
 ### M2 · Build the read-only dashboard
 
-- [x] Save, edit, and remove named host and port profiles. Restore the last-used profile on startup and reset tube selection and job results when switching servers.
+- [x] Save, edit, and remove named host and port profiles. Open each server in its own tab with independent tube selection, job inspection, reservations, and auto-refresh. Closing a tab keeps its profile and confirms when a reservation is held.
 - [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
 - [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
-- [x] Add optional five-second auto-refresh, off at startup. Keep the selected tube and preview visible during refresh. Run one refresh at a time and discard results from a previous connection.
+- [x] Add optional five-second auto-refresh, off at startup. Keep the selected tube and preview visible during refresh. Run one refresh at a time per tab and keep responses scoped to their tab.
 - [ ] Verify empty, disconnected, loading, and reconnect states against a real server.
 
 ### M3 · Inspect jobs and ship the first public release

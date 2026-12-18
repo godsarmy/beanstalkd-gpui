@@ -60,12 +60,9 @@ impl JobLookup {
         }
     }
 
-    pub fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.address = address.to_string();
-        self.task = None;
-        self.confirming = false;
-        self.state = LookupState::Idle;
-        cx.notify();
+    pub fn close_warning(&self) -> Option<&'static str> {
+        matches!(self.state, LookupState::Canceling(_))
+            .then_some("A deletion is still running. It may finish on the server after closing.")
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {

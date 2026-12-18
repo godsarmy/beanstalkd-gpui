@@ -204,14 +204,14 @@ impl Worker {
         }
     }
 
-    pub fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.address = address.to_owned();
-        self.task = None;
-        self.reservation = None;
-        self.busy = false;
-        self.confirming = false;
-        self.status = None;
-        cx.notify();
+    pub fn close_warning(&self) -> Option<&'static str> {
+        if self.busy {
+            Some("A message action is still running. It may finish on the server after closing.")
+        } else if self.reservation.is_some() {
+            Some("Closing releases the reservation and returns its message to the queue.")
+        } else {
+            None
+        }
     }
 
     pub fn can_consume(&self) -> bool {

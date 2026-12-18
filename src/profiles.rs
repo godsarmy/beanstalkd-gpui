@@ -6,8 +6,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_ADDRESS: &str = "127.0.0.1:11300";
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
@@ -58,10 +56,21 @@ impl Profile {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profiles {
     pub entries: Vec<Profile>,
     pub active: Option<usize>,
+    #[serde(default)]
+    pub appearance: Appearance,
 }
 
 impl Profiles {
@@ -126,6 +135,7 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
         return Err("The last-used connection no longer exists.".into());
     }
     profiles.active = stored.active;
+    profiles.appearance = stored.appearance;
     Ok(profiles)
 }
 
@@ -155,6 +165,18 @@ mod tests {
         assert!(Profile::from_fields("Local", "[localhost]", "11300").is_err());
         assert!(Profile::from_fields("Local", "localhost", "0").is_err());
         assert!(Profile::from_fields("Local", "localhost", "65536").is_err());
+    }
+
+    #[test]
+    fn restores_appearance_and_defaults_for_existing_configs() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("connections.json");
+        fs::write(&path, r#"{"entries":[],"active":null}"#).unwrap();
+        let mut profiles = load(&path).unwrap();
+        assert_eq!(profiles.appearance, Appearance::System);
+        profiles.appearance = Appearance::Dark;
+        save(&path, &profiles).unwrap();
+        assert_eq!(load(&path).unwrap().appearance, Appearance::Dark);
     }
 
     #[test]

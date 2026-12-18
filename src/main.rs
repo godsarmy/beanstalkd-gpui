@@ -7,7 +7,7 @@ mod server;
 
 use std::time::Duration;
 
-use connections::{ConnectionChanged, Connections};
+use connections::Connections;
 use gpui_kit::{
     base::{Disableable, Selectable, StyledExt},
     component::{
@@ -34,35 +34,26 @@ struct Dashboard {
     snapshot: Option<ServerSnapshot>,
     refresh_error: Option<String>,
     refreshing: bool,
-    connection_revision: u64,
     poll_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
-    connections: Entity<Connections>,
     lookup: Entity<lookup::JobLookup>,
     worker: Entity<jobs::Worker>,
     selected_tube: Option<String>,
     peek: PeekState,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
-    _connection_subscription: Subscription,
     _jobs_subscriptions: [Subscription; 2],
 }
 
 impl Dashboard {
-    fn new(override_address: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search tubes"));
         let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
-        let connections = cx.new(|cx| Connections::new(override_address, window, cx));
-        let address = connections.read(cx).address();
-        let connection_subscription = cx.subscribe(
-            &connections,
-            |dashboard, _, event: &ConnectionChanged, cx| dashboard.switch_connection(&event.0, cx),
-        );
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let worker = cx.new(|cx| jobs::Worker::new(address.clone(), window, cx));
         let jobs_subscriptions = [
@@ -79,37 +70,36 @@ impl Dashboard {
             snapshot: None,
             refresh_error: None,
             refreshing: false,
-            connection_revision: 0,
             poll_task: None,
             refresh_task: None,
             search,
-            connections,
             lookup,
             worker,
             selected_tube: None,
             peek: PeekState::Idle,
             peek_task: None,
             _search_subscription: subscription,
-            _connection_subscription: connection_subscription,
             _jobs_subscriptions: jobs_subscriptions,
         };
         dashboard.refresh(cx);
         dashboard
     }
 
-    fn switch_connection(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.address = address.to_string();
-        self.connection_revision += 1;
-        self.snapshot = None;
-        self.refresh_error = None;
-        self.selected_tube = None;
-        self.reset_peek();
-        self.lookup
-            .update(cx, |lookup, cx| lookup.switch_connection(address, cx));
+    fn tab_status(&self) -> &'static str {
+        if self.refresh_error.is_some() {
+            "Offline"
+        } else if self.snapshot.is_some() {
+            "Connected"
+        } else {
+            "Connecting"
+        }
+    }
+
+    fn close_warning(&self, cx: &App) -> Option<&'static str> {
         self.worker
-            .update(cx, |worker, cx| worker.switch_connection(address, cx));
-        self.refresh(cx);
-        cx.notify();
+            .read(cx)
+            .close_warning()
+            .or_else(|| self.lookup.read(cx).close_warning())
     }
 
     fn set_auto_refresh(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -140,18 +130,11 @@ impl Dashboard {
         cx.notify();
 
         let address = self.address.clone();
-        let revision = self.connection_revision;
         let fetch = cx.background_spawn(async move { server::snapshot(&address) });
         self.refresh_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
                 dashboard.refreshing = false;
-                if revision != dashboard.connection_revision {
-                    // Wait for the previous request to finish before contacting the new server.
-                    dashboard.refresh(cx);
-                    return;
-                }
-
                 match result {
                     Ok(snapshot) => {
                         if dashboard.selected_tube.as_ref().is_some_and(|selected| {
@@ -450,7 +433,6 @@ impl Render for Dashboard {
                             .label("Send Message")
                             .on_click(cx.listener(|dashboard, _, window, cx| {
                                 let owner = cx.weak_entity();
-                                let revision = dashboard.connection_revision;
                                 let tube = dashboard
                                     .selected_tube
                                     .clone()
@@ -462,9 +444,7 @@ impl Render for Dashboard {
                                     cx,
                                     move |cx| {
                                         let _ = owner.update(cx, |dashboard, cx| {
-                                            if dashboard.connection_revision == revision {
-                                                dashboard.refresh(cx);
-                                            }
+                                            dashboard.refresh(cx);
                                         });
                                     },
                                 );
@@ -523,7 +503,6 @@ impl Render for Dashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.connections.clone())
                     .child(self.lookup.clone())
                     .when(
                         self.selected_tube.as_ref().is_none_or(|tube| {
@@ -610,8 +589,8 @@ fn main() {
             ..Default::default()
         };
         open_window(options, cx, |window, cx| {
-            let dashboard = cx.new(|cx| Dashboard::new(override_address, window, cx));
-            cx.new(|cx| Root::new(dashboard, window, cx))
+            let connections = cx.new(|cx| Connections::new(override_address, window, cx));
+            cx.new(|cx| Root::new(connections, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
