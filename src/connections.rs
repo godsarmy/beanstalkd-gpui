@@ -6,6 +6,7 @@ use gpui_kit::{
         ActiveTheme, Theme, ThemeMode, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
@@ -37,7 +38,6 @@ pub struct Connections {
     active_tab: Option<usize>,
     closing: Option<EntityId>,
     expanded: bool,
-    settings_open: bool,
     tab_menu: Option<usize>,
     removing: Option<usize>,
     _appearance_subscription: Subscription,
@@ -84,7 +84,6 @@ impl Connections {
             active_tab: None,
             closing: None,
             expanded: false,
-            settings_open: false,
             tab_menu: None,
             removing: None,
             _appearance_subscription: appearance_subscription,
@@ -231,7 +230,6 @@ impl Connections {
     fn edit(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = editor;
         self.expanded = true;
-        self.settings_open = false;
         self.tab_menu = None;
         self.removing = None;
         self.error = None;
@@ -443,7 +441,6 @@ impl Render for Connections {
                                                     != Some(profile))
                                                 .then_some(profile);
                                                 connections.expanded = false;
-                                                connections.settings_open = false;
                                                 connections.removing = None;
                                                 cx.notify();
                                             }))
@@ -461,12 +458,13 @@ impl Render for Connections {
                     )
                     .child(
                         Button::new("new-server-tab")
-                            .label("+")
+                            .ghost()
+                            .icon(assets::IconName::Plus)
+                            .tooltip("Open or add server")
                             .accessibility_label("Open or add server")
                             .disabled(self.path.is_err())
                             .on_click(cx.listener(|connections, _, window, cx| {
                                 let show = !connections.expanded;
-                                connections.settings_open = false;
                                 connections.tab_menu = None;
                                 connections.removing = None;
                                 connections.editor = Editor::Closed;
@@ -478,19 +476,54 @@ impl Render for Connections {
                             })),
                     )
                     .child(
-                        Button::new("settings")
+                        Button::new("app-menu")
                             .ghost()
-                            .label("⚙")
-                            .tooltip("Settings")
-                            .accessibility_label("Settings")
-                            .on_click(cx.listener(|connections, _, _, cx| {
-                                connections.settings_open = !connections.settings_open;
-                                connections.expanded = false;
-                                connections.editor = Editor::Closed;
-                                connections.tab_menu = None;
-                                connections.removing = None;
-                                cx.notify();
-                            })),
+                            .icon(assets::IconName::Settings)
+                            .tooltip("App Menu")
+                            .accessibility_label("App Menu")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                let owner = cx.weak_entity();
+                                let appearance = self.profiles.appearance;
+                                let unavailable = self.path.is_err();
+                                move |menu, window, cx| {
+                                    let owner = owner.clone();
+                                    menu.submenu("Appearance", window, cx, move |menu, _, _| {
+                                        [
+                                            (Appearance::System, "System"),
+                                            (Appearance::Light, "Light"),
+                                            (Appearance::Dark, "Dark"),
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            menu,
+                                            |menu, (mode, name)| {
+                                                let owner = owner.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(name)
+                                                        .checked(appearance == mode)
+                                                        .disabled(unavailable)
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = owner.update(
+                                                                cx,
+                                                                |connections, cx| {
+                                                                    connections.set_appearance(
+                                                                        mode, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }),
+                                                )
+                                            },
+                                        )
+                                    })
+                                    .link("Help", "https://beanstalkd.github.io/")
+                                    .item(
+                                        PopupMenuItem::new("About").on_click(|_, window, cx| {
+                                            Self::show_about(window, cx);
+                                        }),
+                                    )
+                                }
+                            }),
                     ),
             );
         if let Some(id) = self.closing
@@ -522,60 +555,6 @@ impl Render for Connections {
                                 connections.closing = None;
                                 cx.notify();
                             })),
-                    ),
-            );
-        }
-
-        if self.settings_open {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_2()
-                    .child(div().font_semibold().child("Settings"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child("Appearance")
-                            .children(
-                                [
-                                    (Appearance::System, "System"),
-                                    (Appearance::Light, "Light"),
-                                    (Appearance::Dark, "Dark"),
-                                ]
-                                .map(|(appearance, label)| {
-                                    Button::new(label)
-                                        .label(label)
-                                        .selected(self.profiles.appearance == appearance)
-                                        .disabled(self.path.is_err())
-                                        .on_click(cx.listener(move |connections, _, window, cx| {
-                                            connections.set_appearance(appearance, window, cx);
-                                        }))
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("help")
-                                    .ghost()
-                                    .label("Beanstalkd Help ↗")
-                                    .on_click(|_, _, cx| {
-                                        cx.open_url("https://beanstalkd.github.io/")
-                                    }),
-                            )
-                            .child(
-                                Button::new("about")
-                                    .ghost()
-                                    .label("About")
-                                    .on_click(|_, window, cx| Self::show_about(window, cx)),
-                            ),
                     ),
             );
         }
