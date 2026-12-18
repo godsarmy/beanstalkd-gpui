@@ -21,7 +21,7 @@ Build a native macOS, Windows, and Linux app that connects directly to Beanstalk
 
 ## Run the prototype
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen one of the last three connections. The menu shows each recent server’s name and address. Each tab’s **⋯** button edits or removes the profile. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen one of the last three connections. The menu shows each recent server’s name and address. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -41,7 +41,7 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 
 ### M2 · Build the read-only dashboard
 
-- [x] Save, edit, and remove named host and port profiles. Open each server in its own tab with independent tube selection, job inspection, reservations, and auto-refresh. Closing a tab keeps its profile and confirms when a reservation is held.
+- [x] Save and rename connection profiles. Open each server in its own tab with independent tube selection, job inspection, reservations, and auto-refresh. Closing a tab keeps its profile and confirms when a reservation is held.
 - [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
 - [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
 - [x] Add optional five-second auto-refresh, off at startup. Keep the selected tube and preview visible during refresh. Run one refresh at a time per tab and keep responses scoped to their tab.

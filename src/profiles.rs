@@ -14,12 +14,16 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn from_fields(name: &str, host: &str, port: &str) -> Result<Self, String> {
+    pub fn validated_name(name: &str) -> Result<&str, String> {
         let name = name.trim();
         if name.is_empty() || name.chars().any(char::is_control) {
             return Err("Enter a connection name.".into());
         }
+        Ok(name)
+    }
 
+    pub fn from_fields(name: &str, host: &str, port: &str) -> Result<Self, String> {
+        let name = Self::validated_name(name)?;
         let host = host.trim();
         let host = host
             .strip_prefix('[')
@@ -93,39 +97,30 @@ impl Profiles {
         self.recent.truncate(3);
     }
 
-    pub fn save_profile(&mut self, index: Option<usize>, profile: Profile) -> Result<(), String> {
-        if self.entries.iter().enumerate().any(|(entry_index, entry)| {
-            Some(entry_index) != index && entry.name.eq_ignore_ascii_case(&profile.name)
-        }) {
-            return Err("A connection with this name already exists.".into());
-        }
-        let index = match index {
-            Some(index) => {
-                self.entries[index] = profile;
-                index
-            }
-            None => {
-                self.entries.push(profile);
-                self.entries.len() - 1
-            }
-        };
-        self.active = Some(index);
+    pub fn add_profile(&mut self, profile: Profile) -> Result<(), String> {
+        self.check_unique_name(&profile.name, None)?;
+        self.entries.push(profile);
+        self.active = Some(self.entries.len() - 1);
         Ok(())
     }
 
-    pub fn remove(&mut self, index: usize) {
-        self.entries.remove(index);
-        self.recent.retain(|recent| *recent != index);
-        for recent in &mut self.recent {
-            if *recent > index {
-                *recent -= 1;
-            }
+    pub fn rename_profile(&mut self, index: usize, name: &str) -> Result<(), String> {
+        let name = Profile::validated_name(name)?;
+        self.check_unique_name(name, Some(index))?;
+        self.entries[index].name = name.to_owned();
+        Ok(())
+    }
+
+    fn check_unique_name(&self, name: &str, except: Option<usize>) -> Result<(), String> {
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(index, entry)| Some(index) != except && entry.name.eq_ignore_ascii_case(name))
+        {
+            return Err("A connection with this name already exists.".into());
         }
-        self.active = match self.active {
-            Some(active) if active == index => None,
-            Some(active) if active > index => Some(active - 1),
-            active => active,
-        };
+        Ok(())
     }
 }
 
@@ -147,7 +142,7 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
     let mut profiles = Profiles::default();
     for profile in stored.entries {
         let entry = Profile::from_fields(&profile.name, &profile.host, &profile.port.to_string())?;
-        profiles.save_profile(None, entry)?;
+        profiles.add_profile(entry)?;
     }
     if stored
         .active
@@ -194,21 +189,19 @@ mod tests {
     }
 
     #[test]
-    fn records_three_distinct_recent_profiles_and_reindexes_on_removal() {
+    fn records_three_distinct_recent_profiles() {
         let mut profiles = Profiles::default();
         for port in 11300..11304 {
             let profile =
                 Profile::from_fields(&format!("Queue {port}"), "localhost", &port.to_string())
                     .unwrap();
-            profiles.save_profile(None, profile).unwrap();
+            profiles.add_profile(profile).unwrap();
             profiles.select(profiles.active);
         }
         assert_eq!(profiles.recent, [3, 2, 1]);
         profiles.select(Some(2));
         profiles.select(None);
         assert_eq!(profiles.recent, [2, 3, 1]);
-        profiles.remove(2);
-        assert_eq!(profiles.recent, [2, 1]);
     }
 
     #[test]
@@ -224,26 +217,27 @@ mod tests {
     }
 
     #[test]
-    fn saves_edits_and_restores_the_last_used_profile() {
+    fn persists_renames_without_changing_the_address_or_active_profile() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("app").join("connections.json");
         let mut profiles = load(&path).unwrap();
         let local = Profile::from_fields("Local", "localhost", "11300").unwrap();
         let remote = Profile::from_fields("Remote", "queue.example.org", "12345").unwrap();
-        profiles.save_profile(None, local.clone()).unwrap();
-        profiles.save_profile(None, remote.clone()).unwrap();
+        profiles.add_profile(local.clone()).unwrap();
+        profiles.add_profile(remote.clone()).unwrap();
         profiles.active = Some(0);
         save(&path, &profiles).unwrap();
         assert_eq!(load(&path).unwrap().active_profile(), Some(&local));
 
-        let edited = Profile::from_fields("Remote", "other.example.org", "11300").unwrap();
-        profiles.save_profile(Some(1), edited.clone()).unwrap();
-        assert!(profiles.save_profile(Some(0), remote).is_err());
-        profiles.remove(0);
+        profiles.select(Some(1));
+        profiles.select(Some(0));
+        profiles.rename_profile(1, "Remote queue").unwrap();
+        assert!(profiles.rename_profile(1, "local").is_err());
         save(&path, &profiles).unwrap();
-        assert_eq!(load(&path).unwrap().active_profile(), Some(&edited));
-        profiles.remove(0);
-        save(&path, &profiles).unwrap();
-        assert_eq!(load(&path).unwrap(), Profiles::default());
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.active_profile(), Some(&local));
+        assert_eq!(restored.recent, [0, 1]);
+        assert_eq!(restored.entries[1].name, "Remote queue");
+        assert_eq!(restored.entries[1].address(), remote.address());
     }
 }

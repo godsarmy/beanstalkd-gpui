@@ -34,7 +34,7 @@ struct Dashboard {
     snapshot: Option<ServerSnapshot>,
     refresh_error: Option<String>,
     refreshing: bool,
-    refresh_after_send: bool,
+    refresh_pending: bool,
     poll_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
@@ -71,7 +71,7 @@ impl Dashboard {
             snapshot: None,
             refresh_error: None,
             refreshing: false,
-            refresh_after_send: false,
+            refresh_pending: false,
             poll_task: None,
             refresh_task: None,
             search,
@@ -124,9 +124,9 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn message_sent(&mut self, cx: &mut Context<Self>) {
+    fn request_refresh(&mut self, cx: &mut Context<Self>) {
         if self.refreshing {
-            self.refresh_after_send = true;
+            self.refresh_pending = true;
         } else {
             self.refresh(cx);
         }
@@ -158,7 +158,7 @@ impl Dashboard {
                     }
                     Err(error) => dashboard.refresh_error = Some(error),
                 }
-                if std::mem::take(&mut dashboard.refresh_after_send) {
+                if std::mem::take(&mut dashboard.refresh_pending) {
                     dashboard.refresh(cx);
                 }
                 cx.notify();
@@ -457,7 +457,7 @@ impl Render for Dashboard {
                                     cx,
                                     move |cx| {
                                         let _ = owner.update(cx, |dashboard, cx| {
-                                            dashboard.message_sent(cx);
+                                            dashboard.request_refresh(cx);
                                         });
                                     },
                                 );

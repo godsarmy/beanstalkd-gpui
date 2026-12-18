@@ -28,7 +28,7 @@ struct ServerTab {
 enum Editor {
     Closed,
     Add,
-    Edit(usize),
+    Rename(EntityId),
 }
 
 pub struct Connections {
@@ -37,8 +37,6 @@ pub struct Connections {
     tabs: Vec<ServerTab>,
     active_tab: Option<usize>,
     closing: Option<EntityId>,
-    tab_menu: Option<usize>,
-    removing: Option<usize>,
     _appearance_subscription: Subscription,
     editor: Editor,
     error: Option<String>,
@@ -82,8 +80,6 @@ impl Connections {
             tabs: Vec::new(),
             active_tab: None,
             closing: None,
-            tab_menu: None,
-            removing: None,
             _appearance_subscription: appearance_subscription,
             editor: Editor::Closed,
             error,
@@ -169,8 +165,6 @@ impl Connections {
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.active_tab = Some(index);
         self.closing = None;
-        self.tab_menu = None;
-        self.removing = None;
         self.remember_selection(cx);
     }
 
@@ -210,8 +204,6 @@ impl Connections {
         };
         let closing_saved_tab = self.tabs.remove(index).profile.is_some();
         self.closing = None;
-        self.tab_menu = None;
-        self.removing = None;
         self.active_tab = match self.active_tab {
             Some(active) if self.tabs.is_empty() || active == index => {
                 self.tabs.len().checked_sub(1).map(|last| index.min(last))
@@ -227,86 +219,77 @@ impl Connections {
 
     fn edit(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = editor;
-        self.tab_menu = None;
-        self.removing = None;
         self.error = None;
-        let (name, host, port) = match editor {
-            Editor::Edit(index) => {
-                let profile = &self.profiles.entries[index];
-                (
-                    profile.name.as_str(),
-                    profile.host.as_str(),
-                    profile.port.to_string(),
-                )
-            }
-            _ => ("", "localhost", "11300".into()),
+        let name = match editor {
+            Editor::Rename(id) => self
+                .tabs
+                .iter()
+                .find(|tab| tab.dashboard.entity_id() == id)
+                .map_or("", |tab| tab.name.as_str()),
+            _ => "",
         };
         self.name.update(cx, |state, cx| {
             state.set_value(name, window, cx);
             state.focus(window, cx);
         });
-        self.host
-            .update(cx, |state, cx| state.set_value(host, window, cx));
-        self.port
-            .update(cx, |state, cx| state.set_value(port, window, cx));
+        if matches!(editor, Editor::Add) {
+            self.host
+                .update(cx, |state, cx| state.set_value("localhost", window, cx));
+            self.port
+                .update(cx, |state, cx| state.set_value("11300", window, cx));
+        }
         cx.notify();
     }
 
     fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = match self.editor {
+        let result = match self.editor {
             Editor::Closed => return,
-            Editor::Add => None,
-            Editor::Edit(index) => Some(index),
-        };
-        let mut profiles = self.profiles.clone();
-        let result = Profile::from_fields(
-            &self.name.read(cx).value(),
-            &self.host.read(cx).value(),
-            &self.port.read(cx).value(),
-        )
-        .and_then(|profile| {
-            let endpoint_changed =
-                index.is_some_and(|index| profile.address() != profiles.entries[index].address());
-            let open_tab =
-                index.and_then(|index| self.tabs.iter().position(|tab| tab.profile == Some(index)));
-            if endpoint_changed
-                && let Some(tab) = open_tab
-                && let Some(warning) = self.tabs[tab].dashboard.read(cx).close_warning(cx)
-            {
-                return Err(format!(
-                    "Finish or close this tab before changing the address. {warning}"
-                ));
-            }
-            profiles.save_profile(index, profile)?;
-            Ok((open_tab, endpoint_changed))
-        });
-        match result {
-            Ok((open_tab, endpoint_changed)) => {
+            Editor::Rename(id) => self.rename(id, cx),
+            Editor::Add => Profile::from_fields(
+                &self.name.read(cx).value(),
+                &self.host.read(cx).value(),
+                &self.port.read(cx).value(),
+            )
+            .and_then(|profile| {
+                let mut profiles = self.profiles.clone();
+                profiles.add_profile(profile)?;
                 if self.persist(profiles, cx)
                     && let Some(index) = self.profiles.active
                 {
-                    let profile = &self.profiles.entries[index];
-                    if let Some(tab) = open_tab {
-                        if endpoint_changed {
-                            self.tabs[tab] = Self::build_tab(
-                                profile.name.clone(),
-                                profile.address(),
-                                Some(index),
-                                window,
-                                cx,
-                            );
-                        } else {
-                            self.tabs[tab].name = profile.name.clone();
-                        }
-                    }
                     self.connect(index, window, cx);
                 }
-            }
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
+                Ok(())
+            }),
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+            cx.notify();
+        }
+    }
+
+    fn rename(&mut self, id: EntityId, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.dashboard.entity_id() == id)
+        else {
+            self.editor = Editor::Closed;
+            cx.notify();
+            return Ok(());
+        };
+        let name = Profile::validated_name(&self.name.read(cx).value())?.to_owned();
+        if let Some(profile_index) = self.tabs[index].profile {
+            let mut updated = self.profiles.clone();
+            updated.rename_profile(profile_index, &name)?;
+            if !self.persist(updated, cx) {
+                return Ok(());
             }
         }
+        self.tabs[index].name = name;
+        self.editor = Editor::Closed;
+        self.error = None;
+        cx.notify();
+        Ok(())
     }
 
     fn connect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,34 +306,8 @@ impl Connections {
             );
             self.remember_selection(cx);
         }
-        self.tab_menu = None;
-        self.removing = None;
         self.editor = Editor::Closed;
         cx.notify();
-    }
-
-    fn remove(&mut self, index: usize, cx: &mut Context<Self>) {
-        let open_tab = self
-            .tabs
-            .iter()
-            .find(|tab| tab.profile == Some(index))
-            .map(|tab| tab.dashboard.entity_id());
-        let mut profiles = self.profiles.clone();
-        profiles.remove(index);
-        if self.persist(profiles, cx) {
-            self.removing = None;
-            self.tab_menu = None;
-            for tab in &mut self.tabs {
-                if let Some(profile) = tab.profile.as_mut()
-                    && *profile > index
-                {
-                    *profile -= 1;
-                }
-            }
-            if let Some(id) = open_tab {
-                self.close_tab(id, cx);
-            }
-        }
     }
 
     fn persist(&mut self, updated: Profiles, cx: &mut Context<Self>) -> bool {
@@ -422,7 +379,7 @@ impl Render for Connections {
                                                 connections.select_tab(index, cx)
                                             })),
                                     )
-                                    .children(tab.profile.map(|profile| {
+                                    .child(
                                         Button::new(("tab-actions", id))
                                             .ghost()
                                             .label("⋯")
@@ -430,15 +387,41 @@ impl Render for Connections {
                                                 "Actions for {}",
                                                 tab.name
                                             ))
-                                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                                connections.tab_menu = (connections.tab_menu
-                                                    != Some(profile))
-                                                .then_some(profile);
-                                                connections.removing = None;
-                                                connections.editor = Editor::Closed;
-                                                cx.notify();
-                                            }))
-                                    }))
+                                            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                                                let owner = cx.weak_entity();
+                                                let dashboard = tab.dashboard.downgrade();
+                                                move |menu, _, _| {
+                                                    let owner = owner.clone();
+                                                    let dashboard = dashboard.clone();
+                                                    menu.item(
+                                                        PopupMenuItem::new("Rename…").on_click(
+                                                            move |_, window, cx| {
+                                                                let _ = owner.update(
+                                                                    cx,
+                                                                    |connections, cx| {
+                                                                        connections.edit(
+                                                                            Editor::Rename(id),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            },
+                                                        ),
+                                                    )
+                                                    .item(PopupMenuItem::new("Reconnect").on_click(
+                                                        move |_, _, cx| {
+                                                            let _ = dashboard.update(
+                                                                cx,
+                                                                |dashboard, cx| {
+                                                                    dashboard.request_refresh(cx)
+                                                                },
+                                                            );
+                                                        },
+                                                    ))
+                                                }
+                                            }),
+                                    )
                                     .child(
                                         Button::new(("close-tab", id))
                                             .ghost()
@@ -607,74 +590,6 @@ impl Render for Connections {
             );
         }
 
-        if let Some(index) = self.tab_menu {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(self.profiles.entries[index].name.clone())
-                    .child(
-                        Button::new("edit-tab-connection")
-                            .label("Edit Connection")
-                            .on_click(cx.listener(move |connections, _, window, cx| {
-                                connections.edit(Editor::Edit(index), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("remove-tab-connection")
-                            .label("Remove Connection")
-                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                connections.removing = Some(index);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-
-        if let Some(index) = self.removing {
-            let warning = self
-                .tabs
-                .iter()
-                .find(|tab| tab.profile == Some(index))
-                .map(|tab| {
-                    tab.dashboard
-                        .read(cx)
-                        .close_warning(cx)
-                        .unwrap_or("This also closes its tab.")
-                });
-
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(format!(
-                        "Remove {}? {}",
-                        self.profiles.entries[index].name,
-                        warning.unwrap_or("")
-                    ))
-                    .child(
-                        Button::new("confirm-remove")
-                            .danger()
-                            .label("Remove")
-                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                connections.remove(index, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("keep-profile")
-                            .label("Keep")
-                            .on_click(cx.listener(|connections, _, _, cx| {
-                                connections.removing = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-
         if !matches!(self.editor, Editor::Closed) {
             panel = panel.child(
                 div()
@@ -686,17 +601,19 @@ impl Render for Connections {
                     .border_color(border)
                     .rounded_md()
                     .child(div().font_semibold().child(match self.editor {
-                        Editor::Edit(_) => "Edit Connection",
+                        Editor::Rename(_) => "Rename Connection",
                         _ => "New Connection",
                     }))
                     .child(div().child("Name").child(Input::new(&self.name)))
-                    .child(div().child("Host").child(Input::new(&self.host)))
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .child("Port")
-                            .child(Input::new(&self.port)),
-                    )
+                    .when(matches!(self.editor, Editor::Add), |form| {
+                        form.child(div().child("Host").child(Input::new(&self.host)))
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .child("Port")
+                                    .child(Input::new(&self.port)),
+                            )
+                    })
                     .child(
                         div()
                             .flex()
@@ -704,7 +621,11 @@ impl Render for Connections {
                             .child(
                                 Button::new("save-connection")
                                     .primary()
-                                    .label("Save and Connect")
+                                    .label(if matches!(self.editor, Editor::Add) {
+                                        "Save and Connect"
+                                    } else {
+                                        "Rename"
+                                    })
                                     .on_click(cx.listener(|connections, _, window, cx| {
                                         connections.save_editor(window, cx)
                                     })),
