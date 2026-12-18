@@ -58,6 +58,9 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 
 ### M4 · Add admin actions
 
-- [ ] Add enqueue, kick by job ID, pause and resume for a tube, and delete with confirmation. Show the target server and tube or job ID before acting.
-- [ ] Use separate monitoring and mutation connections. Set the target tube before issuing commands that depend on connection state.
+- [x] Send a message from a composer with an explicit server, tube, priority, delay, and time to run.
+- [x] Consume from a selected tube. Keep the reservation connection open so the reserved message can be deferred or canceled before it expires.
+- [x] Cancel a reserved or looked-up job with explicit confirmation. The live test covers send, consume, defer, and cancel.
+- [ ] Add kick by job ID and pause or resume a tube.
+- [x] Use separate monitoring and action connections. Set the target tube before issuing commands that depend on connection state.
 - [ ] Test successful, rejected, and ambiguous write outcomes. If a response times out after the write may have reached the server, show the outcome as unknown and require an explicit retry after inspection.

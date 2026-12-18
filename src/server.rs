@@ -100,24 +100,189 @@ fn valid_tube_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-+/;.$_()".contains(&byte))
 }
 
-fn run_request<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| format!("Could not start the network runtime: {error}"))?;
+        .map_err(|error| format!("Could not start the network runtime: {error}"))
+}
 
-    let result = runtime.block_on(async {
-        tokio::time::timeout(REQUEST_TIMEOUT, request)
-            .await
-            .map_err(|_| {
-                format!(
-                    "Server did not respond within {} seconds.",
-                    REQUEST_TIMEOUT.as_secs()
-                )
-            })?
-    });
+fn run_request<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    run_action(bounded(request))
+}
+
+async fn bounded<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(REQUEST_TIMEOUT, request)
+        .await
+        .map_err(|_| {
+            format!(
+                "Server did not respond within {} seconds.",
+                REQUEST_TIMEOUT.as_secs()
+            )
+        })?
+}
+
+async fn mutation(
+    request: impl Future<Output = mamenoki::BeanstalkResult>,
+) -> Result<String, String> {
+    match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(BeanstalkError::UnexpectedResponse(_, reply))) => {
+            Err(format!("Server replied: {}", reply.trim()))
+        }
+        Ok(Err(_)) | Err(_) => {
+            Err("Outcome unknown. Check the job or queue before retrying.".into())
+        }
+    }
+}
+
+pub struct SendOptions {
+    pub priority: u32,
+    pub delay: u32,
+    pub time_to_run: u32,
+}
+
+pub fn send(
+    address: &str,
+    tube: &str,
+    payload: String,
+    options: SendOptions,
+) -> Result<String, String> {
+    if !valid_tube_name(tube) {
+        return Err("Enter a valid tube name.".into());
+    }
+
+    run_action(async {
+        let client = bounded(connect(address)).await?;
+        bounded(async {
+            client
+                .use_tube(tube)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await?;
+        let config = mamenoki::PutCommandConfig {
+            priority: options.priority,
+            delay: options.delay,
+            time_to_run: options.time_to_run,
+        };
+        match mutation(client.put_with_config(payload, config)).await {
+            Ok(reply) => Ok(format!(
+                "Sent job #{} to {tube}.",
+                reply.trim().trim_start_matches("INSERTED ")
+            )),
+            Err(error) if error.starts_with("Server replied: BURIED ") => {
+                let id = error.trim_start_matches("Server replied: BURIED ");
+                Ok(format!(
+                    "Job #{id} was sent to {tube} and buried by the server."
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    })
+}
+
+fn run_action<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let runtime = runtime()?;
+    let result = runtime.block_on(request);
     runtime.shutdown_background();
     result
+}
+
+pub struct Reservation {
+    runtime: tokio::runtime::Runtime,
+    client: BeanstalkClient,
+    pub job: Job,
+    pub tube: String,
+    priority: u32,
+}
+
+pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, String> {
+    if !valid_tube_name(&tube) {
+        return Err("Enter a valid tube name.".into());
+    }
+    let runtime = runtime()?;
+    let result = runtime.block_on(bounded(async {
+        let client = connect(address).await?;
+        if tube != "default" {
+            client
+                .watch_tube(&tube)
+                .await
+                .map_err(|error| error.to_string())?;
+            client
+                .ignore_tube("default")
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let job = match client.reserve_with_timeout(0).await {
+            Ok(job) => job,
+            Err(BeanstalkError::ReservationTimeout) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let stats = client
+            .stats_job(job.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Some((client, job, stats.priority)))
+    }));
+    match result {
+        Ok(Some((client, job, priority))) => Ok(Some(Reservation {
+            runtime,
+            client,
+            job,
+            tube,
+            priority,
+        })),
+        other => {
+            runtime.shutdown_background();
+            other.map(|_| None)
+        }
+    }
+}
+
+impl Reservation {
+    pub fn defer(self, delay: u32) -> Result<String, String> {
+        let id = self.job.id;
+        let config = mamenoki::ReleaseCommandConfig {
+            priority: self.priority,
+            delay,
+        };
+        let result = self.runtime.block_on(async {
+            // Confirm this connection still owns the reservation before changing it.
+            bounded(async {
+                self.client
+                    .touch(id)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await?;
+            mutation(self.client.release_with_config(id, config)).await
+        });
+        result.map(|_| format!("Deferred job #{id} for {delay} seconds."))
+    }
+
+    pub fn cancel(self) -> Result<String, String> {
+        let id = self.job.id;
+        self.runtime.block_on(async {
+            bounded(async {
+                self.client
+                    .touch(id)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await?;
+            mutation(self.client.delete(id)).await?;
+            Ok(format!("Canceled job #{id}."))
+        })
+    }
+}
+
+pub fn cancel(address: &str, id: u64) -> Result<String, String> {
+    run_action(async {
+        let client = bounded(connect(address)).await?;
+        mutation(client.delete(id)).await?;
+        Ok(format!("Canceled job #{id}."))
+    })
 }
 
 async fn connect(address: &str) -> Result<BeanstalkClient, String> {
@@ -321,6 +486,48 @@ mod tests {
             .unwrap();
             assert_eq!(stats.state, queue.name());
         }
+
+        let send_message = || {
+            send(
+                &endpoint,
+                "action-test",
+                "{\"source\":\"integration\"}".into(),
+                SendOptions {
+                    priority: 812,
+                    delay: 0,
+                    time_to_run: 60,
+                },
+            )
+        };
+        let sent = send_message().unwrap();
+        let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        let reserved_id = reserved.job.id;
+        assert_eq!(sent, format!("Sent job #{reserved_id} to action-test."));
+        assert_eq!(reserved.job.payload, "{\"source\":\"integration\"}");
+        assert_eq!(
+            lookup_job(&endpoint, reserved_id)
+                .unwrap()
+                .unwrap()
+                .stats
+                .state,
+            "reserved"
+        );
+        assert!(consume(&endpoint, "action-test".into()).unwrap().is_none());
+
+        reserved.defer(60).unwrap();
+        let deferred = lookup_job(&endpoint, reserved_id).unwrap().unwrap();
+        assert_eq!(deferred.stats.state, "delayed");
+        assert_eq!(deferred.stats.priority, 812);
+        assert_eq!(deferred.stats.delay, 60);
+        assert!(consume(&endpoint, "action-test".into()).unwrap().is_none());
+        cancel(&endpoint, reserved_id).unwrap();
+        assert!(lookup_job(&endpoint, reserved_id).unwrap().is_none());
+
+        send_message().unwrap();
+        let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        let id = reserved.job.id;
+        reserved.cancel().unwrap();
+        assert!(lookup_job(&endpoint, id).unwrap().is_none());
     }
 
     fn put_job(producer: &mut BufReader<TcpStream>, delay: u32, payload: &str) -> u64 {

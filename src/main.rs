@@ -1,4 +1,5 @@
 mod connections;
+mod jobs;
 mod lookup;
 mod preview;
 mod profiles;
@@ -39,11 +40,13 @@ struct Dashboard {
     search: Entity<InputState>,
     connections: Entity<Connections>,
     lookup: Entity<lookup::JobLookup>,
+    worker: Entity<jobs::Worker>,
     selected_tube: Option<String>,
     peek: PeekState,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
     _connection_subscription: Subscription,
+    _jobs_subscriptions: [Subscription; 2],
 }
 
 impl Dashboard {
@@ -61,6 +64,16 @@ impl Dashboard {
             |dashboard, _, event: &ConnectionChanged, cx| dashboard.switch_connection(&event.0, cx),
         );
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
+        let worker = cx.new(|cx| jobs::Worker::new(address.clone(), window, cx));
+        let jobs_subscriptions = [
+            cx.subscribe(&worker, |dashboard, _, _: &jobs::JobsChanged, cx| {
+                dashboard.refresh(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&lookup, |dashboard, _, _: &jobs::JobsChanged, cx| {
+                dashboard.refresh(cx)
+            }),
+        ];
         let mut dashboard = Self {
             address,
             snapshot: None,
@@ -72,11 +85,13 @@ impl Dashboard {
             search,
             connections,
             lookup,
+            worker,
             selected_tube: None,
             peek: PeekState::Idle,
             peek_task: None,
             _search_subscription: subscription,
             _connection_subscription: connection_subscription,
+            _jobs_subscriptions: jobs_subscriptions,
         };
         dashboard.refresh(cx);
         dashboard
@@ -91,6 +106,8 @@ impl Dashboard {
         self.reset_peek();
         self.lookup
             .update(cx, |lookup, cx| lookup.switch_connection(address, cx));
+        self.worker
+            .update(cx, |worker, cx| worker.switch_connection(address, cx));
         self.refresh(cx);
         cx.notify();
     }
@@ -289,22 +306,42 @@ impl Dashboard {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        (JobQueue::Ready, "Peek Ready"),
-                        (JobQueue::Delayed, "Peek Delayed"),
-                        (JobQueue::Buried, "Peek Buried"),
-                    ]
-                    .map(|(queue, label)| {
-                        Button::new(label)
-                            .label(label)
-                            .disabled(matches!(self.peek, PeekState::Loading(_)))
-                            .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                dashboard.peek(queue, cx);
-                            }))
-                    }),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("consume-message")
+                            .primary()
+                            .label("Consume")
+                            .disabled(!self.worker.read(cx).can_consume())
+                            .on_click(cx.listener(|dashboard, _, _, cx| {
+                                if let Some(tube) = dashboard.selected_tube.clone() {
+                                    dashboard
+                                        .worker
+                                        .update(cx, |worker, cx| worker.consume(tube, cx));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .children(
+                        [
+                            (JobQueue::Ready, "Peek Ready"),
+                            (JobQueue::Delayed, "Peek Delayed"),
+                            (JobQueue::Buried, "Peek Buried"),
+                        ]
+                        .map(|(queue, label)| {
+                            Button::new(label)
+                                .label(label)
+                                .disabled(matches!(self.peek, PeekState::Loading(_)))
+                                .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                    dashboard.peek(queue, cx);
+                                }))
+                        }),
+                    ),
             );
+
+        let panel = panel.child(self.worker.clone());
 
         match &self.peek {
             PeekState::Idle => panel,
@@ -408,6 +445,32 @@ impl Render for Dashboard {
                             })),
                     )
                     .child(
+                        Button::new("open-composer")
+                            .primary()
+                            .label("Send Message")
+                            .on_click(cx.listener(|dashboard, _, window, cx| {
+                                let owner = cx.weak_entity();
+                                let revision = dashboard.connection_revision;
+                                let tube = dashboard
+                                    .selected_tube
+                                    .clone()
+                                    .unwrap_or_else(|| "default".to_string());
+                                jobs::open_composer(
+                                    dashboard.address.clone(),
+                                    tube,
+                                    window,
+                                    cx,
+                                    move |cx| {
+                                        let _ = owner.update(cx, |dashboard, cx| {
+                                            if dashboard.connection_revision == revision {
+                                                dashboard.refresh(cx);
+                                            }
+                                        });
+                                    },
+                                );
+                            })),
+                    )
+                    .child(
                         Button::new("refresh")
                             .primary()
                             .label(if self.refreshing {
@@ -462,6 +525,13 @@ impl Render for Dashboard {
                     .overflow_y_scroll()
                     .child(self.connections.clone())
                     .child(self.lookup.clone())
+                    .when(
+                        self.selected_tube.as_ref().is_none_or(|tube| {
+                            let query = self.search.read(cx).value().trim().to_ascii_lowercase();
+                            !tube.to_ascii_lowercase().contains(&query)
+                        }) || self.snapshot.is_none(),
+                        |body| body.child(div().mx_5().child(self.worker.clone())),
+                    )
                     .child(body),
             )
     }
