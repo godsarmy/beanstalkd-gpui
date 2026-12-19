@@ -197,6 +197,12 @@ enum WorkerResult {
     Message(String),
 }
 
+enum ReservationAction {
+    Defer,
+    Bury,
+    Delete,
+}
+
 pub struct Worker {
     address: String,
     tube: Option<String>,
@@ -294,7 +300,7 @@ impl Worker {
                                             .as_ref()
                                             .is_some_and(|reservation| reservation.job.id == id)
                                         {
-                                            worker.finish(true, cx);
+                                            worker.finish(ReservationAction::Delete, cx);
                                         }
                                     });
                                 }),
@@ -303,26 +309,26 @@ impl Worker {
         });
     }
 
-    fn finish(&mut self, cancel: bool, cx: &mut Context<Self>) {
-        let delay = if cancel {
-            0
-        } else {
+    fn finish(&mut self, action: ReservationAction, cx: &mut Context<Self>) {
+        let delay = if matches!(action, ReservationAction::Defer) {
             let Ok(delay @ 1..) = self.delay.read(cx).value().trim().parse::<u32>() else {
                 self.status = Some("Enter a delay of at least 1 second.".into());
                 cx.notify();
                 return;
             };
             delay
+        } else {
+            0
         };
         let Some(reservation) = self.reservation.take() else {
             return;
         };
         self.expiry_task = None;
         self.start(cx, move || {
-            if cancel {
-                reservation.cancel()
-            } else {
-                reservation.defer(delay)
+            match action {
+                ReservationAction::Defer => reservation.defer(delay),
+                ReservationAction::Bury => reservation.bury(),
+                ReservationAction::Delete => reservation.cancel(),
             }
             .map(WorkerResult::Message)
         });
@@ -414,10 +420,17 @@ impl Render for Worker {
                                 .child("Delay (seconds)")
                                 .child(Input::new(&self.delay)),
                         )
+                        .child(button("defer").label("Defer").on_click(cx.listener(
+                            |worker, _, _, cx| {
+                                worker.finish(ReservationAction::Defer, cx);
+                            },
+                        )))
                         .child(
-                            button("defer")
-                                .label("Defer")
-                                .on_click(cx.listener(|worker, _, _, cx| worker.finish(false, cx))),
+                            button("bury-reserved")
+                                .label("Bury job")
+                                .on_click(cx.listener(|worker, _, _, cx| {
+                                    worker.finish(ReservationAction::Bury, cx);
+                                })),
                         )
                         .child(button("delete-reserved").label("Delete Job").on_click(
                             cx.listener(move |worker, _, window, cx| {

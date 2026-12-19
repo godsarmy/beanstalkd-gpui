@@ -83,22 +83,31 @@ pub fn lookup_job(address: &str, id: u64) -> Result<Option<JobDetails>, String> 
             return Ok(None);
         };
         // The job can be deleted between peek and stats-job.
-        let reply = job_command(&mut connection, &format!("stats-job {id}")).await?;
-        if reply == "NOT_FOUND" {
-            return Ok(None);
-        }
-        let length = reply
-            .strip_prefix("OK ")
-            .and_then(|length| length.parse().ok())
-            .ok_or_else(|| format!("Could not read job stats. Server replied: {reply}"))?;
-        let body = read_job_body(&mut connection, length).await?;
-        let stats = serde_yaml::from_slice(&body)
-            .map_err(|error| format!("Could not read job stats: {error}"))?;
-        Ok(Some(JobDetails {
-            stats,
-            payload: job.payload,
-        }))
+        Ok(read_job_stats(&mut connection, id)
+            .await?
+            .map(|stats| JobDetails {
+                stats,
+                payload: job.payload,
+            }))
     })
+}
+
+async fn read_job_stats(
+    connection: &mut BufReader<TcpStream>,
+    id: u64,
+) -> Result<Option<JobStatistics>, String> {
+    let reply = job_command(connection, &format!("stats-job {id}")).await?;
+    if reply == "NOT_FOUND" {
+        return Ok(None);
+    }
+    let length = reply
+        .strip_prefix("OK ")
+        .and_then(|length| length.parse().ok())
+        .ok_or_else(|| format!("Could not read job stats. Server replied: {reply}"))?;
+    let body = read_job_body(connection, length).await?;
+    serde_yaml::from_slice(&body)
+        .map(Some)
+        .map_err(|error| format!("Could not read job stats: {error}"))
 }
 
 async fn payload_connection(address: &str) -> Result<BufReader<TcpStream>, String> {
@@ -138,12 +147,23 @@ async fn read_job(
     if reply == "NOT_FOUND" {
         return Ok(None);
     }
+    read_job_reply(connection, &reply, "FOUND").await.map(Some)
+}
+
+async fn read_job_reply(
+    connection: &mut BufReader<TcpStream>,
+    reply: &str,
+    expected: &str,
+) -> Result<Job, String> {
     let mut fields = reply.split(' ');
-    let (Some("FOUND"), Some(id), Some(length), None) =
+    let (Some(status), Some(id), Some(length), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
         return Err(format!("Server replied: {reply}"));
     };
+    if status != expected {
+        return Err(format!("Server replied: {reply}"));
+    }
     let id = id
         .parse()
         .map_err(|_| format!("Invalid job ID in server reply: {reply}"))?;
@@ -151,10 +171,10 @@ async fn read_job(
         .parse()
         .map_err(|_| format!("Invalid payload length in server reply: {reply}"))?;
     let bytes = read_job_body(connection, length).await?;
-    Ok(Some(Job {
+    Ok(Job {
         id,
         payload: Payload::new(bytes),
-    }))
+    })
 }
 
 async fn read_job_body(
@@ -283,7 +303,7 @@ fn run_action<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, 
 
 pub struct Reservation {
     runtime: tokio::runtime::Runtime,
-    client: BeanstalkClient,
+    connection: BufReader<TcpStream>,
     pub job: Job,
     pub tube: String,
     pub expires_at: Instant,
@@ -296,41 +316,35 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
     }
     let runtime = runtime()?;
     let result = runtime.block_on(bounded(async {
-        let client = connect(address).await?;
-        if tube != "default" {
-            client
-                .watch_tube(&tube)
-                .await
-                .map_err(|error| error.to_string())?;
-            client
-                .ignore_tube("default")
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        let reservation = match client.reserve_with_timeout(0).await {
-            Ok(job) => job,
-            Err(BeanstalkError::ReservationTimeout) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        // The reservation starts on the server before this reply arrives.
-        let reservation_received_at = Instant::now();
-        let stats = client
-            .stats_job(reservation.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        // Keep the reservation connection open while reading the original bytes.
         let mut connection = payload_connection(address).await?;
-        let job = read_job(&mut connection, &format!("peek {}", reservation.id))
+        if tube != "default" {
+            for (command, expected) in [
+                (format!("watch {tube}"), "WATCHING 2"),
+                ("ignore default".into(), "WATCHING 1"),
+            ] {
+                let reply = job_command(&mut connection, &command).await?;
+                if reply != expected {
+                    return Err(format!("Server replied: {reply}"));
+                }
+            }
+        }
+        let reply = job_command(&mut connection, "reserve-with-timeout 0").await?;
+        if reply == "TIMED_OUT" {
+            return Ok(None);
+        }
+        let reservation_received_at = Instant::now();
+        let job = read_job_reply(&mut connection, &reply, "RESERVED").await?;
+        let stats = read_job_stats(&mut connection, job.id)
             .await?
-            .ok_or_else(|| format!("Reserved job #{} was not found.", reservation.id))?;
+            .ok_or_else(|| format!("Reserved job #{} was not found.", job.id))?;
         let expires_at =
             reservation_received_at + Duration::from_secs(u64::from(stats.time_to_run));
-        Ok(Some((client, job, stats.priority, expires_at)))
+        Ok(Some((connection, job, stats.priority, expires_at)))
     }));
     match result {
-        Ok(Some((client, job, priority, expires_at))) => Ok(Some(Reservation {
+        Ok(Some((connection, job, priority, expires_at))) => Ok(Some(Reservation {
             runtime,
-            client,
+            connection,
             job,
             tube,
             expires_at,
@@ -346,36 +360,44 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
 impl Reservation {
     pub fn defer(self, delay: u32) -> Result<String, String> {
         let id = self.job.id;
-        let config = mamenoki::ReleaseCommandConfig {
-            priority: self.priority,
-            delay,
-        };
-        let result = self.runtime.block_on(async {
-            // Confirm this connection still owns the reservation before changing it.
-            bounded(async {
-                self.client
-                    .touch(id)
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await?;
-            mutation(self.client.release_with_config(id, config)).await
-        });
-        result.map(|_| format!("Deferred job #{id} for {delay} seconds."))
+        let command = format!("release {id} {} {delay}", self.priority);
+        self.finish(command, "RELEASED")?;
+        Ok(format!("Deferred job #{id} for {delay} seconds."))
     }
 
     pub fn cancel(self) -> Result<String, String> {
         let id = self.job.id;
+        self.finish(format!("delete {id}"), "DELETED")?;
+        Ok(format!("Canceled job #{id}."))
+    }
+
+    pub fn bury(self) -> Result<String, String> {
+        let id = self.job.id;
+        let command = format!("bury {id} {}", self.priority);
+        self.finish(command, "BURIED")?;
+        Ok(format!("Buried job #{id}."))
+    }
+
+    fn finish(mut self, command: String, expected: &str) -> Result<(), String> {
         self.runtime.block_on(async {
-            bounded(async {
-                self.client
-                    .touch(id)
-                    .await
-                    .map_err(|error| error.to_string())
+            // Confirm this connection still owns the reservation before changing it.
+            let reply = bounded(job_command(
+                &mut self.connection,
+                &format!("touch {}", self.job.id),
+            ))
+            .await?;
+            if reply != "TOUCHED" {
+                return Err(format!("Server replied: {reply}"));
+            }
+            mutation(async {
+                match job_command(&mut self.connection, &command).await {
+                    Ok(reply) if reply == expected => Ok(reply),
+                    Ok(reply) => Err(BeanstalkError::UnexpectedResponse(command, reply)),
+                    Err(error) => Err(BeanstalkError::CommunicationError(error)),
+                }
             })
             .await?;
-            mutation(self.client.delete(id)).await?;
-            Ok(format!("Canceled job #{id}."))
+            Ok(())
         })
     }
 }
@@ -778,6 +800,28 @@ mod tests {
         let id = reserved.job.id;
         reserved.cancel().unwrap();
         assert!(lookup_job(&endpoint, id).unwrap().is_none());
+
+        send_message().unwrap();
+        let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        let id = reserved.job.id;
+        reserved.bury().unwrap();
+        let buried = lookup_job(&endpoint, id).unwrap().unwrap();
+        assert_eq!(buried.stats.state, "buried");
+        assert_eq!(buried.stats.priority, 812);
+        assert_eq!(
+            peek(&endpoint, "action-test", JobQueue::Buried)
+                .unwrap()
+                .unwrap()
+                .id,
+            id
+        );
+        assert!(consume(&endpoint, "action-test".into()).unwrap().is_none());
+        make_ready(&endpoint, id).unwrap();
+        assert_eq!(
+            lookup_job(&endpoint, id).unwrap().unwrap().stats.state,
+            "ready"
+        );
+        cancel(&endpoint, id).unwrap();
 
         producer
             .get_mut()

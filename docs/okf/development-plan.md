@@ -68,5 +68,6 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 - [x] Consume from a selected tube. Keep the reservation connection open so the reserved message can be deferred or canceled before it expires.
 - [x] Cancel a reserved or looked-up job with explicit confirmation. The live test covers send, consume, defer, and cancel.
 - [x] Add kick by job ID and pause or resume a tube. Use **Make ready** in Job Lookup and **Pause tube** or **Resume tube** in the selected tube. The live test verifies that a pause blocks new reservations, Peek still sees the ready job, and Resume makes the job reservable again.
+- [x] Bury a reserved job while keeping its priority. The live test verifies that the job can be peeked while buried and moved back to Ready by ID.
 - [x] Use separate monitoring and action connections. Set the target tube before issuing commands that depend on connection state.
 - [ ] Test successful, rejected, and ambiguous write outcomes. If a response times out after the write may have reached the server, show the outcome as unknown and require an explicit retry after inspection.
