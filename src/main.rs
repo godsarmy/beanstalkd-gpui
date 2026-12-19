@@ -63,7 +63,7 @@ const TUBE_COLUMNS: [(&str, &str); 6] = [
 enum PeekState {
     Idle,
     Loading(JobQueue),
-    Finished(JobQueue, Result<Option<mamenoki::Job>, String>),
+    Finished(JobQueue, Result<Option<server::Job>, String>),
 }
 
 struct Dashboard {

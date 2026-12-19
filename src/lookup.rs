@@ -51,7 +51,6 @@ enum ActionPanel {
 
 struct JobCard {
     job: JobDetails,
-    pretty_payload: Option<String>,
     raw: bool,
     panel: ActionPanel,
     status: String,
@@ -162,14 +161,7 @@ impl JobLookup {
                 Ok(message) => message,
                 Err(error) => error,
             });
-            let result = server::lookup_job(&address, id).map(|job| {
-                job.map(|job| {
-                    let pretty = serde_json::from_str::<serde_json::Value>(&job.payload)
-                        .ok()
-                        .and_then(|value| serde_json::to_string_pretty(&value).ok());
-                    (job, pretty)
-                })
-            });
+            let result = server::lookup_job(&address, id);
             (status, result)
         });
         self.task = Some(cx.spawn(async move |lookup, cx| {
@@ -178,17 +170,15 @@ impl JobLookup {
                 lookup.pending = None;
                 let mut status = status.unwrap_or_default();
                 match result {
-                    Ok(Some((job, pretty_payload))) => {
+                    Ok(Some(job)) => {
                         if let Some(card) = lookup.card_mut(id) {
                             card.job = job;
-                            card.pretty_payload = pretty_payload;
                             card.status = status;
                         } else {
                             lookup.cards.insert(
                                 0,
                                 JobCard {
                                     job,
-                                    pretty_payload,
                                     raw: false,
                                     panel: ActionPanel::Closed,
                                     status,
@@ -256,7 +246,6 @@ impl JobLookup {
             "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
             _ => None,
         };
-        let formatted = card.pretty_payload.as_deref().filter(|_| !card.raw);
         let actions = div()
             .flex()
             .flex_wrap()
@@ -370,7 +359,7 @@ impl JobLookup {
                                 div()
                                     .flex()
                                     .gap_2()
-                                    .when(card.pretty_payload.is_some(), |row| {
+                                    .when(job.payload.has_formatted_json(), |row| {
                                         row.child(
                                             Button::new("lookup-raw")
                                                 .label(if card.raw {
@@ -386,36 +375,38 @@ impl JobLookup {
                                                 })),
                                         )
                                     })
-                                    .child(
-                                        Button::new("lookup-copy").label("Copy payload").on_click(
-                                            cx.listener(move |lookup, _, _, cx| {
-                                                let busy = lookup
-                                                    .pending
-                                                    .is_some_and(|(pending, _)| pending == id);
-                                                if let Some(card) = lookup.card_mut(id) {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            card.job.payload.clone(),
-                                                        ),
-                                                    );
-                                                    if !busy {
-                                                        card.status = "Payload copied.".into();
+                                    .when(job.payload.text().is_some(), |row| {
+                                        row.child(
+                                            Button::new("lookup-copy")
+                                                .label("Copy payload")
+                                                .on_click(cx.listener(move |lookup, _, _, cx| {
+                                                    let busy = lookup
+                                                        .pending
+                                                        .is_some_and(|(pending, _)| pending == id);
+                                                    if let Some(card) = lookup.card_mut(id)
+                                                        && let Some(text) = card.job.payload.text()
+                                                    {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                text.to_owned(),
+                                                            ),
+                                                        );
+                                                        if !busy {
+                                                            card.status = "Payload copied.".into();
+                                                        }
+                                                        cx.notify();
                                                     }
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    ),
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
-                    .child(
-                        preview::payload_body(
-                            "lookup-payload",
-                            formatted.unwrap_or(&job.payload),
-                            cx,
-                        )
-                        .font_family("Menlo"),
-                    ),
+                    .child(preview::payload_body(
+                        "lookup-payload",
+                        &job.payload,
+                        card.raw,
+                        cx,
+                    )),
             )
             .child(
                 div()

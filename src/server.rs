@@ -4,9 +4,14 @@ use std::{
 };
 
 use mamenoki::{
-    BeanstalkChannel, BeanstalkClient, BeanstalkError, Job, JobStatistics, Statistics,
-    TubeStatistics,
+    BeanstalkChannel, BeanstalkClient, BeanstalkError, JobStatistics, Statistics, TubeStatistics,
 };
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+};
+
+use crate::preview::Payload;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -47,42 +52,126 @@ pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<Job>, S
     }
 
     run_request(async {
-        let client = connect(address).await?;
-        client
-            .use_tube(tube)
+        let mut connection = payload_connection(address).await?;
+        let reply = job_command(&mut connection, &format!("use {tube}")).await?;
+        if reply != format!("USING {tube}") {
+            return Err(format!("Could not select tube. Server replied: {reply}"));
+        }
+        read_job(&mut connection, &format!("peek-{}", queue.name()))
             .await
-            .map_err(|error| format!("Could not select tube: {error}"))?;
-        let job = match queue {
-            JobQueue::Ready => client.peek_ready().await,
-            JobQueue::Delayed => client.peek_delayed().await,
-            JobQueue::Buried => client.peek_buried().await,
-        };
-        job.map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))
+            .map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))
     })
+}
+
+pub struct Job {
+    pub id: u64,
+    pub payload: Payload,
 }
 
 pub struct JobDetails {
     pub stats: JobStatistics,
-    pub payload: String,
+    pub payload: Payload,
 }
 
 pub fn lookup_job(address: &str, id: u64) -> Result<Option<JobDetails>, String> {
     run_request(async {
-        let client = connect(address).await?;
-        let job = job_response(client.peek(id).await)
+        let mut connection = payload_connection(address).await?;
+        let job = read_job(&mut connection, &format!("peek {id}"))
+            .await
             .map_err(|error| format!("Could not read job payload: {error}"))?;
         let Some(job) = job else {
             return Ok(None);
         };
-        let stats = job_response(client.stats_job(id).await)
-            .map_err(|error| format!("Could not read job stats: {error}"))?;
-
         // The job can be deleted between peek and stats-job.
-        Ok(stats.map(|stats| JobDetails {
+        let reply = job_command(&mut connection, &format!("stats-job {id}")).await?;
+        if reply == "NOT_FOUND" {
+            return Ok(None);
+        }
+        let length = reply
+            .strip_prefix("OK ")
+            .and_then(|length| length.parse().ok())
+            .ok_or_else(|| format!("Could not read job stats. Server replied: {reply}"))?;
+        let body = read_job_body(&mut connection, length).await?;
+        let stats = serde_yaml::from_slice(&body)
+            .map_err(|error| format!("Could not read job stats: {error}"))?;
+        Ok(Some(JobDetails {
             stats,
             payload: job.payload,
         }))
     })
+}
+
+async fn payload_connection(address: &str) -> Result<BufReader<TcpStream>, String> {
+    TcpStream::connect(address)
+        .await
+        .map(BufReader::new)
+        .map_err(|error| format!("Could not connect: {error}"))
+}
+
+async fn job_command(
+    connection: &mut BufReader<TcpStream>,
+    command: &str,
+) -> Result<String, String> {
+    connection
+        .write_all(format!("{command}\r\n").as_bytes())
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut reply = String::new();
+    // Protocol headers contain status, numeric fields, or a tube of at most 200 bytes.
+    connection
+        .take(512)
+        .read_line(&mut reply)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(length) = reply.strip_suffix("\r\n").map(str::len) else {
+        return Err("The server sent an incomplete or invalid reply.".into());
+    };
+    reply.truncate(length);
+    Ok(reply)
+}
+
+async fn read_job(
+    connection: &mut BufReader<TcpStream>,
+    command: &str,
+) -> Result<Option<Job>, String> {
+    let reply = job_command(connection, command).await?;
+    if reply == "NOT_FOUND" {
+        return Ok(None);
+    }
+    let mut fields = reply.split(' ');
+    let (Some("FOUND"), Some(id), Some(length), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(format!("Server replied: {reply}"));
+    };
+    let id = id
+        .parse()
+        .map_err(|_| format!("Invalid job ID in server reply: {reply}"))?;
+    let length = length
+        .parse()
+        .map_err(|_| format!("Invalid payload length in server reply: {reply}"))?;
+    let bytes = read_job_body(connection, length).await?;
+    Ok(Some(Job {
+        id,
+        payload: Payload::new(bytes),
+    }))
+}
+
+async fn read_job_body(
+    connection: &mut BufReader<TcpStream>,
+    length: u64,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let read = connection
+        .take(length)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| error.to_string())? as u64;
+    let mut end = [0; 2];
+    if read != length || connection.read_exact(&mut end).await.is_err() || end != *b"\r\n" {
+        return Err("The server sent an incomplete or invalid job body.".into());
+    }
+    Ok(bytes)
 }
 
 fn job_response<T>(response: Result<T, BeanstalkError>) -> Result<Option<T>, BeanstalkError> {
@@ -218,7 +307,7 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let job = match client.reserve_with_timeout(0).await {
+        let reservation = match client.reserve_with_timeout(0).await {
             Ok(job) => job,
             Err(BeanstalkError::ReservationTimeout) => return Ok(None),
             Err(error) => return Err(error.to_string()),
@@ -226,9 +315,14 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
         // The reservation starts on the server before this reply arrives.
         let reservation_received_at = Instant::now();
         let stats = client
-            .stats_job(job.id)
+            .stats_job(reservation.id)
             .await
             .map_err(|error| error.to_string())?;
+        // Keep the reservation connection open while reading the original bytes.
+        let mut connection = payload_connection(address).await?;
+        let job = read_job(&mut connection, &format!("peek {}", reservation.id))
+            .await?
+            .ok_or_else(|| format!("Reserved job #{} was not found.", reservation.id))?;
         let expires_at =
             reservation_received_at + Duration::from_secs(u64::from(stats.time_to_run));
         Ok(Some((client, job, stats.priority, expires_at)))
@@ -303,8 +397,6 @@ pub fn make_ready(address: &str, id: u64) -> Result<String, String> {
 }
 
 pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
     run_action(async {
         let (mut socket, priority) = bounded(async {
             let client = connect(address).await?;
@@ -482,7 +574,7 @@ mod tests {
             .write_all(b"use integration-test\r\n")
             .unwrap();
         assert_eq!(read_reply(&mut producer), "USING integration-test\r\n");
-        let job_id = put_job(&mut producer, 0, "hello");
+        let job_id = put_job(&mut producer, 0, b"hello");
 
         let data = snapshot(&address.to_string()).unwrap();
         assert!(!data.stats.version.is_empty());
@@ -509,14 +601,14 @@ mod tests {
             .unwrap()
             .expect("the selected tube has a ready job");
         assert_eq!(peeked.id, job_id);
-        assert_eq!(peeked.payload, "hello");
+        assert_eq!(peeked.payload.text(), Some("hello"));
 
         let looked_up = lookup_job(&endpoint, job_id).unwrap().unwrap();
         assert_eq!(looked_up.stats.id, job_id);
         assert_eq!(looked_up.stats.tube, "integration-test");
         assert_eq!(looked_up.stats.state, "ready");
         assert_eq!(looked_up.stats.priority, 0);
-        assert_eq!(looked_up.payload, "hello");
+        assert_eq!(looked_up.payload.text(), Some("hello"));
         assert!(lookup_job(&endpoint, job_id + 1).unwrap().is_none());
 
         let socket = TcpStream::connect(address).unwrap();
@@ -544,8 +636,8 @@ mod tests {
                 .is_none()
         );
 
-        let delayed_id = put_job(&mut producer, 600, "delayed payload");
-        let buried_id = put_job(&mut producer, 0, "buried payload");
+        let delayed_id = put_job(&mut producer, 600, b"delayed payload");
+        let buried_id = put_job(&mut producer, 0, b"buried payload");
         worker
             .get_mut()
             .write_all(b"reserve-with-timeout 0\r\n")
@@ -565,7 +657,7 @@ mod tests {
             assert!(peek(&endpoint, "default", queue).unwrap().is_none());
             let job = peek(&endpoint, "integration-test", queue).unwrap().unwrap();
             assert_eq!(job.id, id);
-            assert_eq!(job.payload, payload);
+            assert_eq!(job.payload.text(), Some(payload));
 
             let stats = run_request(async {
                 connect(&endpoint)
@@ -600,7 +692,10 @@ mod tests {
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
         let reserved_id = reserved.job.id;
         assert_eq!(sent, format!("Sent job #{reserved_id} to action-test."));
-        assert_eq!(reserved.job.payload, "{\"source\":\"integration\"}");
+        assert_eq!(
+            reserved.job.payload.text(),
+            Some("{\"source\":\"integration\"}")
+        );
         assert_eq!(
             lookup_job(&endpoint, reserved_id)
                 .unwrap()
@@ -642,15 +737,39 @@ mod tests {
         let id = reserved.job.id;
         reserved.cancel().unwrap();
         assert!(lookup_job(&endpoint, id).unwrap().is_none());
+
+        producer
+            .get_mut()
+            .write_all(b"use payload-test\r\n")
+            .unwrap();
+        assert_eq!(read_reply(&mut producer), "USING payload-test\r\n");
+        for bytes in [
+            b"".as_slice(),
+            b" \t\r\n",
+            b"  line\r\n\t\r\n",
+            b"\x00\xff\r\n ",
+        ] {
+            let id = put_job(&mut producer, 0, bytes);
+            let job = peek(&endpoint, "payload-test", JobQueue::Ready)
+                .unwrap()
+                .unwrap();
+            assert_eq!(job.id, id);
+            assert_eq!(job.payload.as_bytes(), bytes);
+            let job = lookup_job(&endpoint, id).unwrap().unwrap();
+            assert_eq!(job.stats.state, "ready");
+            assert_eq!(job.payload.as_bytes(), bytes);
+            let reserved = consume(&endpoint, "payload-test".into()).unwrap().unwrap();
+            assert_eq!(reserved.job.id, id);
+            assert_eq!(reserved.job.payload.as_bytes(), bytes);
+            reserved.cancel().unwrap();
+        }
     }
 
-    fn put_job(producer: &mut BufReader<TcpStream>, delay: u32, payload: &str) -> u64 {
-        write!(
-            producer.get_mut(),
-            "put 0 {delay} 60 {}\r\n{payload}\r\n",
-            payload.len()
-        )
-        .unwrap();
+    fn put_job(producer: &mut BufReader<TcpStream>, delay: u32, payload: &[u8]) -> u64 {
+        let stream = producer.get_mut();
+        write!(stream, "put 0 {delay} 60 {}\r\n", payload.len()).unwrap();
+        stream.write_all(payload).unwrap();
+        stream.write_all(b"\r\n").unwrap();
         read_reply(producer)
             .trim_end()
             .strip_prefix("INSERTED ")
