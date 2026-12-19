@@ -256,7 +256,13 @@ impl Dashboard {
         let border = theme.border;
         let muted = theme.muted_foreground;
         let selection = theme.accent;
-        let heading = format!("Tubes ({}/{})", matching.len(), snapshot.tubes.len());
+        let shown = matching.len();
+        let total = snapshot.tubes.len();
+        let heading = if shown == total {
+            format!("Tubes ({total})")
+        } else {
+            format!("Tubes ({shown} of {total})")
+        };
 
         div()
             .flex()
