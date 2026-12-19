@@ -27,6 +27,12 @@ jobs:
           - platform: macos-aarch64
             runner: macos-15
             target: aarch64-apple-darwin
+          - platform: windows-x86_64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: windows-aarch64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
     env:
       BUILD_TARGET: ${{ matrix.target }}
       ARTIFACT: beanstalkd-gpui-${{ matrix.platform }}
@@ -36,10 +42,24 @@ jobs:
           persist-credentials: false
 
       - name: Install stable Rust and verify runner architecture
+        if: runner.os != 'Windows'
         run: |
           rustup toolchain install stable --profile minimal
           rustup override set stable
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$BUILD_TARGET"
+
+      - name: Install native stable Rust on Windows
+        if: runner.os == 'Windows'
+        run: |
+          $targetArch = $env:BUILD_TARGET.Split('-')[0]
+          $expectedArch = @{ x86_64 = 'X64'; aarch64 = 'Arm64' }[$targetArch]
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne $expectedArch) {
+            throw "Expected a native $expectedArch Windows runner."
+          }
+          $toolchain = "stable-$env:BUILD_TARGET"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set $toolchain
 
       - name: Install Linux build and smoke-test dependencies
         if: runner.os == 'Linux'
@@ -55,9 +75,13 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install beanstalkd
 
-      - name: Run unit and live Beanstalkd tests
+      - name: Run unit tests
+        shell: bash
+        run: cargo test --locked --release --target "$BUILD_TARGET"
+
+      - name: Run live Beanstalkd tests
+        if: runner.os != 'Windows'
         run: |
-          cargo test --locked --release --target "$BUILD_TARGET"
           cargo test --locked --release --target "$BUILD_TARGET" -- --ignored
 
       - name: Build and smoke-test the Linux executable
@@ -85,6 +109,35 @@ jobs:
           codesign --verify --strict "$bundle"
           mkdir -p dist
           ditto -c -k --keepParent "$bundle" "dist/$ARTIFACT.zip"
+
+      - name: Build and smoke-test the Windows executable
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --release --target $env:BUILD_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $binary = "target/$env:BUILD_TARGET/release/beanstalkd-gpui.exe"
+          $app = Start-Process -FilePath $binary -ArgumentList '127.0.0.1:11300' -NoNewWindow -PassThru
+          try {
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            do {
+              $app.Refresh()
+              if ($app.HasExited) {
+                throw "The app exited before opening a window. Exit code: $($app.ExitCode)"
+              }
+              if ($app.MainWindowTitle -eq 'beanstalkd-gpui') { break }
+              if ($timer.Elapsed.TotalSeconds -ge 30) {
+                throw 'The app did not open its desktop window within 30 seconds.'
+              }
+              Start-Sleep -Milliseconds 250
+            } while ($true)
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+            $app.Dispose()
+          }
+
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -Path $binary -DestinationPath "dist/$env:ARTIFACT.zip"
 
       - name: Upload the test build
         uses: actions/upload-artifact@v7
