@@ -441,13 +441,16 @@ impl JobLookup {
             ActionPanel::Closed => div(),
             ActionPanel::Menu => row
                 .when(job.stats.state == "ready", |row| {
-                    row.child(Button::new("lookup-delay").label("Delay job…").on_click(
-                        cx.listener(move |lookup, _, window, cx| {
-                            let input =
-                                cx.new(|cx| InputState::new(window, cx).placeholder("Seconds"));
-                            lookup.set_panel(id, ActionPanel::Delay(input), cx);
-                        }),
-                    ))
+                    row.child(
+                        Button::new("lookup-delay")
+                            .flex_shrink_0()
+                            .label("Delay job")
+                            .on_click(cx.listener(move |lookup, _, window, cx| {
+                                let input =
+                                    cx.new(|cx| InputState::new(window, cx).placeholder("Seconds"));
+                                lookup.set_panel(id, ActionPanel::Delay(input), cx);
+                            })),
+                    )
                 })
                 .when(
                     matches!(job.stats.state.as_str(), "delayed" | "buried"),
@@ -464,7 +467,8 @@ impl JobLookup {
                 )
                 .child(
                     Button::new("lookup-delete")
-                        .label("Delete job…")
+                        .flex_shrink_0()
+                        .label("Delete job")
                         .on_click(cx.listener(move |lookup, _, _, cx| {
                             lookup.set_panel(id, ActionPanel::Delete, cx)
                         })),
@@ -480,6 +484,7 @@ impl JobLookup {
                 .child(
                     Button::new("lookup-confirm-delay")
                         .primary()
+                        .flex_shrink_0()
                         .label("Delay job")
                         .disabled(busy)
                         .on_click(cx.listener(move |lookup, _, _, cx| lookup.apply_delay(id, cx))),
@@ -493,6 +498,7 @@ impl JobLookup {
                 .child(
                     Button::new("lookup-confirm-delete")
                         .danger()
+                        .flex_shrink_0()
                         .label("Delete job")
                         .disabled(busy)
                         .on_click(cx.listener(move |lookup, _, _, cx| {
