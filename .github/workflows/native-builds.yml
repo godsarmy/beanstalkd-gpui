@@ -3,6 +3,7 @@ name: Native builds
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -146,3 +147,31 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  prerelease:
+    name: Publish GitHub prerelease
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: beanstalkd-gpui-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish all five tested builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            dist/beanstalkd-gpui-linux-x86_64.tar.gz \
+            dist/beanstalkd-gpui-linux-aarch64.tar.gz \
+            dist/beanstalkd-gpui-macos-aarch64.zip \
+            dist/beanstalkd-gpui-windows-x86_64.zip \
+            dist/beanstalkd-gpui-windows-aarch64.zip \
+            --verify-tag --prerelease --generate-notes
