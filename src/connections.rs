@@ -4,7 +4,7 @@ use gpui_kit::{
     base::{Disableable, Selectable, StyledExt},
     component::{
         ActiveTheme, Theme, ThemeMode, WindowExt,
-        button::{Button, ButtonVariants},
+        button::ButtonVariants,
         input::{Input, InputState},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    APP_ICON, Dashboard,
+    APP_ICON, Dashboard, button,
     profiles::{self, Appearance, Profile, Profiles},
 };
 
@@ -169,7 +169,7 @@ impl Connections {
                                 .items_center()
                                 .gap_3()
                                 .child(
-                                    Button::new("about-source")
+                                    button("about-source")
                                         .link()
                                         .px_0()
                                         .label("Source code")
@@ -178,7 +178,7 @@ impl Connections {
                                         }),
                                 )
                                 .child(
-                                    Button::new("about-license")
+                                    button("about-license")
                                         .link()
                                         .px_0()
                                         .label("Apache License 2.0")
@@ -188,7 +188,7 @@ impl Connections {
                                 ),
                         )
                         .child(
-                            Button::new("about-close")
+                            button("about-close")
                                 .primary()
                                 .label("Close")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
@@ -435,7 +435,7 @@ impl Render for Connections {
                                     .border_color(border)
                                     .rounded_md()
                                     .child(
-                                        Button::new(("server-tab", id))
+                                        button(("server-tab", id))
                                             .ghost()
                                             .max_w(px(235.))
                                             .label(format!("{} · {status}", tab.name))
@@ -446,7 +446,7 @@ impl Render for Connections {
                                             })),
                                     )
                                     .child(
-                                        Button::new(("tab-actions", id))
+                                        button(("tab-actions", id))
                                             .ghost()
                                             .label("⋯")
                                             .accessibility_label(format!(
@@ -489,7 +489,7 @@ impl Render for Connections {
                                             }),
                                     )
                                     .child(
-                                        Button::new(("close-tab", id))
+                                        button(("close-tab", id))
                                             .ghost()
                                             .label("×")
                                             .accessibility_label(format!("Close {} tab", tab.name))
@@ -500,7 +500,7 @@ impl Render for Connections {
                             })),
                     )
                     .child(
-                        Button::new("new-server-tab")
+                        button("new-server-tab")
                             .ghost()
                             .icon(assets::IconName::Plus)
                             .tooltip("Open or add server")
@@ -573,7 +573,7 @@ impl Render for Connections {
                             }),
                     )
                     .child(
-                        Button::new("app-menu")
+                        button("app-menu")
                             .ghost()
                             .icon(assets::IconName::Settings)
                             .tooltip("App Menu")
@@ -638,21 +638,19 @@ impl Render for Connections {
                         tab.dashboard.read(cx).close_warning(cx).unwrap_or("")
                     ))
                     .child(
-                        Button::new("confirm-close")
+                        button("confirm-close")
                             .danger()
                             .label("Close Tab")
                             .on_click(cx.listener(move |connections, _, _, cx| {
                                 connections.close_tab(id, cx)
                             })),
                     )
-                    .child(
-                        Button::new("keep-tab")
-                            .label("Keep Open")
-                            .on_click(cx.listener(|connections, _, _, cx| {
-                                connections.closing = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(button("keep-tab").label("Keep Open").on_click(cx.listener(
+                        |connections, _, _, cx| {
+                            connections.closing = None;
+                            cx.notify();
+                        },
+                    ))),
             );
         }
 
@@ -685,7 +683,7 @@ impl Render for Connections {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new("save-connection")
+                                button("save-connection")
                                     .primary()
                                     .label(if matches!(self.editor, Editor::Add) {
                                         "Save and Connect"
@@ -696,7 +694,7 @@ impl Render for Connections {
                                         connections.save_editor(window, cx)
                                     })),
                             )
-                            .child(Button::new("cancel-connection").label("Cancel").on_click(
+                            .child(button("cancel-connection").label("Cancel").on_click(
                                 cx.listener(|connections, _, _, cx| {
                                     connections.editor = Editor::Closed;
                                     connections.error = None;

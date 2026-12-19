@@ -2,7 +2,7 @@ use gpui_kit::{
     base::{Disableable, StyledExt},
     component::{
         ActiveTheme,
-        button::{Button, ButtonVariants},
+        button::ButtonVariants,
         input::{Input, InputEvent, InputState},
     },
     prelude::FluentBuilder,
@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    button,
     jobs::JobsChanged,
     preview,
     server::{self, JobDetails},
@@ -252,14 +253,14 @@ impl JobLookup {
             .items_center()
             .gap_2()
             .child(
-                Button::new("lookup-refresh")
+                button("lookup-refresh")
                     .label("Refresh")
                     .disabled(busy)
                     .on_click(cx.listener(move |lookup, _, _, cx| lookup.request(id, None, cx))),
             )
             .when(queued, |row| {
                 row.child(
-                    Button::new("lookup-actions")
+                    button("lookup-actions")
                         .label("Actions")
                         .disabled(busy)
                         .on_click(cx.listener(move |lookup, _, _, cx| {
@@ -275,7 +276,7 @@ impl JobLookup {
                 )
             })
             .child(
-                Button::new("lookup-dismiss")
+                button("lookup-dismiss")
                     .label("×")
                     .tooltip("Dismiss job from lookup")
                     .disabled(matches!(self.pending, Some((pending, Some(_))) if pending == id))
@@ -361,7 +362,7 @@ impl JobLookup {
                                     .gap_2()
                                     .when(job.payload.has_formatted_json(), |row| {
                                         row.child(
-                                            Button::new("lookup-raw")
+                                            button("lookup-raw")
                                                 .label(if card.raw {
                                                     "Formatted JSON"
                                                 } else {
@@ -377,9 +378,8 @@ impl JobLookup {
                                     })
                                     .when(job.payload.text().is_some(), |row| {
                                         row.child(
-                                            Button::new("lookup-copy")
-                                                .label("Copy payload")
-                                                .on_click(cx.listener(move |lookup, _, _, cx| {
+                                            button("lookup-copy").label("Copy payload").on_click(
+                                                cx.listener(move |lookup, _, _, cx| {
                                                     let text = lookup
                                                         .cards
                                                         .iter()
@@ -392,7 +392,8 @@ impl JobLookup {
                                                             ),
                                                         );
                                                     }
-                                                })),
+                                                }),
+                                            ),
                                         )
                                     }),
                             ),
@@ -429,7 +430,7 @@ impl JobLookup {
         let busy = self.pending.is_some();
         let row = div().flex().flex_wrap().items_end().gap_2();
         let back = || {
-            Button::new("lookup-action-back").label("Back").on_click(
+            button("lookup-action-back").label("Back").on_click(
                 cx.listener(move |lookup, _, _, cx| lookup.set_panel(id, ActionPanel::Menu, cx)),
             )
         };
@@ -438,7 +439,7 @@ impl JobLookup {
             ActionPanel::Menu => row
                 .when(job.stats.state == "ready", |row| {
                     row.child(
-                        Button::new("lookup-delay")
+                        button("lookup-delay")
                             .flex_shrink_0()
                             .label("Delay job")
                             .on_click(cx.listener(move |lookup, _, window, cx| {
@@ -452,7 +453,7 @@ impl JobLookup {
                     matches!(job.stats.state.as_str(), "delayed" | "buried"),
                     |row| {
                         row.child(
-                            Button::new("lookup-ready")
+                            button("lookup-ready")
                                 .label("Make ready")
                                 .disabled(busy)
                                 .on_click(cx.listener(move |lookup, _, _, cx| {
@@ -462,7 +463,7 @@ impl JobLookup {
                     },
                 )
                 .child(
-                    Button::new("lookup-delete")
+                    button("lookup-delete")
                         .flex_shrink_0()
                         .label("Delete job")
                         .on_click(cx.listener(move |lookup, _, _, cx| {
@@ -478,7 +479,7 @@ impl JobLookup {
                         .child(Input::new(input)),
                 )
                 .child(
-                    Button::new("lookup-confirm-delay")
+                    button("lookup-confirm-delay")
                         .primary()
                         .flex_shrink_0()
                         .label("Delay job")
@@ -492,7 +493,7 @@ impl JobLookup {
                     job.stats.id, job.stats.tube
                 ))
                 .child(
-                    Button::new("lookup-confirm-delete")
+                    button("lookup-confirm-delete")
                         .danger()
                         .flex_shrink_0()
                         .label("Delete job")
@@ -536,7 +537,7 @@ impl Render for JobLookup {
                     .gap_2()
                     .child(div().w(px(220.)).child(Input::new(&self.input)))
                     .child(
-                        Button::new("lookup-job")
+                        button("lookup-job")
                             .primary()
                             .label("Look Up")
                             .disabled(self.pending.is_some())

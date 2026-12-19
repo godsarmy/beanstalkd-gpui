@@ -4,7 +4,7 @@ use gpui_kit::{
     base::{Disableable, StyledExt},
     component::{
         ActiveTheme, WindowExt,
-        button::{Button, ButtonVariants},
+        button::ButtonVariants,
         dialog::DialogId,
         input::{Input, InputState, Textarea, TextareaState},
         notification::Notification,
@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    preview,
+    button, preview,
     server::{self, Reservation, SendOptions},
 };
 
@@ -174,13 +174,13 @@ impl Render for Composer {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("close-composer")
+                        button("close-composer")
                             .label("Close")
                             .disabled(self.busy)
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("send-job")
+                        button("send-job")
                             .primary()
                             .label(if self.busy { "Sending…" } else { "Send" })
                             .disabled(self.busy)
@@ -276,13 +276,13 @@ impl Worker {
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("cancel-delete")
+                            button("cancel-delete")
                                 .label("Cancel")
                                 .track_focus(&cancel_focus)
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("confirm-reserved-delete")
+                            button("confirm-reserved-delete")
                                 .danger()
                                 .label("Delete Job")
                                 .track_focus(&delete_focus)
@@ -415,11 +415,11 @@ impl Render for Worker {
                                 .child(Input::new(&self.delay)),
                         )
                         .child(
-                            Button::new("defer")
+                            button("defer")
                                 .label("Defer")
                                 .on_click(cx.listener(|worker, _, _, cx| worker.finish(false, cx))),
                         )
-                        .child(Button::new("delete-reserved").label("Delete Job").on_click(
+                        .child(button("delete-reserved").label("Delete Job").on_click(
                             cx.listener(move |worker, _, window, cx| {
                                 worker.confirm_delete(id, window, cx);
                             }),

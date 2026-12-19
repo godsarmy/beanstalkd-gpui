@@ -26,6 +26,10 @@ assets::icon_assets!(ReservationIcons, [Bookmark]);
 
 const APP_ICON: &str = "app-icon.svg";
 
+fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).active(|style| style.opacity(0.60))
+}
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -289,7 +293,7 @@ impl Dashboard {
                             .gap_1()
                             .child(div().w(px(200.)).child(Input::new(&self.search)))
                             .child(
-                                Button::new("tube-column-help")
+                                button("tube-column-help")
                                     .ghost()
                                     .label("?")
                                     .tooltip("Explain tube counts")
@@ -371,20 +375,18 @@ impl Dashboard {
                                             .items_center()
                                             .max_w_full()
                                             .child(
-                                                Button::new(SharedString::from(format!(
-                                                    "tube:{name}"
-                                                )))
-                                                .ghost()
-                                                .min_w_0()
-                                                .px_2()
-                                                .label(name.clone())
-                                                .tooltip(name.clone())
-                                                .selected(is_selected)
-                                                .on_click(cx.listener(
-                                                    move |dashboard, _, _, cx| {
-                                                        dashboard.select_tube(&name, cx);
-                                                    },
-                                                )),
+                                                button(SharedString::from(format!("tube:{name}")))
+                                                    .ghost()
+                                                    .min_w_0()
+                                                    .px_2()
+                                                    .label(name.clone())
+                                                    .tooltip(name.clone())
+                                                    .selected(is_selected)
+                                                    .on_click(cx.listener(
+                                                        move |dashboard, _, _, cx| {
+                                                            dashboard.select_tube(&name, cx);
+                                                        },
+                                                    )),
                                             )
                                             .when_some(
                                                 reserved_job_id.filter(|_| owns_worker),
@@ -453,7 +455,7 @@ impl Dashboard {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        Button::new("consume-message")
+                        button("consume-message")
                             .primary()
                             .label("Consume")
                             .disabled(!self.worker.read(cx).can_consume())
@@ -473,7 +475,7 @@ impl Dashboard {
                             (JobQueue::Buried, "Peek Buried"),
                         ]
                         .map(|(queue, label)| {
-                            Button::new(label)
+                            button(label)
                                 .label(label)
                                 .disabled(matches!(self.peek, PeekState::Loading(_)))
                                 .on_click(cx.listener(move |dashboard, _, _, cx| {
@@ -596,7 +598,7 @@ impl Render for Dashboard {
                             })),
                     )
                     .child(
-                        Button::new("open-composer")
+                        button("open-composer")
                             .primary()
                             .label("Send Message")
                             .on_click(cx.listener(|dashboard, _, window, cx| {
@@ -619,7 +621,7 @@ impl Render for Dashboard {
                             })),
                     )
                     .child(
-                        Button::new("refresh")
+                        button("refresh")
                             .primary()
                             .label(if self.refreshing {
                                 "Refreshing…"
