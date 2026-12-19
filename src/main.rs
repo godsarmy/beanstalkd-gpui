@@ -89,6 +89,9 @@ struct Dashboard {
     lookup: Entity<lookup::JobLookup>,
     worker: Entity<jobs::Worker>,
     selected_tube: Option<String>,
+    pause_seconds: Entity<InputState>,
+    tube_pause_task: Option<Task<()>>,
+    tube_pause_status: Option<(String, String)>,
     show_tube_columns: bool,
     peek: PeekState,
     peek_task: Option<Task<()>>,
@@ -106,6 +109,11 @@ impl Dashboard {
         });
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let worker = cx.new(|cx| jobs::Worker::new(address.clone(), window, cx));
+        let pause_seconds = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Seconds");
+            input.set_value("60", window, cx);
+            input
+        });
         let jobs_subscriptions = [
             cx.subscribe(&worker, |dashboard, _, _: &jobs::JobsChanged, cx| {
                 dashboard.refresh(cx);
@@ -127,6 +135,9 @@ impl Dashboard {
             lookup,
             worker,
             selected_tube: None,
+            pause_seconds,
+            tube_pause_task: None,
+            tube_pause_status: None,
             show_tube_columns: false,
             peek: PeekState::Idle,
             peek_task: None,
@@ -226,6 +237,48 @@ impl Dashboard {
     fn reset_peek(&mut self) {
         self.peek_task = None;
         self.peek = PeekState::Idle;
+    }
+
+    fn change_tube_pause(&mut self, tube: String, resume: bool, cx: &mut Context<Self>) {
+        if self.tube_pause_task.is_some() {
+            return;
+        }
+        let seconds = if resume {
+            0
+        } else {
+            let value = self.pause_seconds.read(cx).value();
+            match value.trim().parse::<u32>() {
+                Ok(seconds) if seconds > 0 => seconds,
+                _ => {
+                    self.tube_pause_status =
+                        Some((tube, "Enter a positive number of seconds.".into()));
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+
+        self.tube_pause_status = None;
+        let address = self.address.clone();
+        let work = cx.background_spawn(async move {
+            let result = server::pause_tube(&address, &tube, seconds);
+            (tube, result)
+        });
+        self.tube_pause_task = Some(cx.spawn(async move |dashboard, cx| {
+            let (tube, result) = work.await;
+            let _ = dashboard.update(cx, |dashboard, cx| {
+                dashboard.tube_pause_task = None;
+                let message = match result {
+                    Ok(()) if resume => format!("Resumed {tube}."),
+                    Ok(()) => format!("Paused {tube} for {seconds} seconds."),
+                    Err(error) => error,
+                };
+                dashboard.tube_pause_status = Some((tube, message));
+                dashboard.request_refresh(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn peek(&mut self, queue: JobQueue, cx: &mut Context<Self>) {
@@ -422,12 +475,79 @@ impl Dashboard {
                             );
 
                         div().child(row).when(is_selected, |row| {
-                            row.child(tube_details(tube, cx))
+                            row.child(self.tube_details(tube, cx))
                                 .child(self.job_inspector(owns_worker, cx))
                         })
                     })),
             )
             .children(hidden_worker.map(|tube| self.tube_worker_fallback(tube)))
+    }
+
+    fn tube_details(&self, tube: &TubeSnapshot, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().font_semibold().child(tube.name.clone()));
+
+        let stats = match &tube.stats {
+            Ok(stats) => stats,
+            Err(error) => {
+                return panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Tube stats unavailable: {error}")),
+                );
+            }
+        };
+        let paused = stats.pause_time_left > 0;
+        let busy = self.tube_pause_task.is_some() || self.refreshing;
+        let name = tube.name.clone();
+        panel
+            .child(div().flex().flex_wrap().gap_4().text_sm().children([
+                format!("Watching: {}", stats.watching),
+                format!("Waiting: {}", stats.waiting),
+                format!("Using: {}", stats.using),
+                format!("Pause time left: {}s", stats.pause_time_left),
+            ]))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_2()
+                    .when(!paused, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .w(px(145.))
+                                .text_sm()
+                                .child("Pause duration (s)")
+                                .child(Input::new(&self.pause_seconds).disabled(busy)),
+                        )
+                    })
+                    .child(
+                        button("tube-pause")
+                            .label(if paused { "Resume tube" } else { "Pause tube" })
+                            .disabled(busy)
+                            .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                dashboard.change_tube_pause(name.clone(), paused, cx);
+                            })),
+                    ),
+            )
+            .children(
+                self.tube_pause_status
+                    .as_ref()
+                    .filter(|(name, _)| *name == tube.name)
+                    .map(|(_, message)| div().text_sm().child(message.clone())),
+            )
     }
 
     fn tube_worker_fallback(&self, tube: &str) -> Div {
@@ -527,33 +647,6 @@ fn count_cell(label: impl Into<SharedString>) -> Div {
         .whitespace_nowrap()
         .text_right()
         .child(label.into())
-}
-
-fn tube_details(tube: &TubeSnapshot, cx: &App) -> Div {
-    let theme = cx.theme();
-    let panel = div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().font_semibold().child(tube.name.clone()));
-
-    match &tube.stats {
-        Ok(stats) => panel.child(div().flex().flex_wrap().gap_4().text_sm().children([
-            format!("Watching: {}", stats.watching),
-            format!("Waiting: {}", stats.waiting),
-            format!("Using: {}", stats.using),
-            format!("Pause time left: {}s", stats.pause_time_left),
-        ])),
-        Err(error) => panel.child(
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(format!("Tube stats unavailable: {error}")),
-        ),
-    }
 }
 
 impl Render for Dashboard {

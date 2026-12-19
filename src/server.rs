@@ -396,6 +396,18 @@ pub fn make_ready(address: &str, id: u64) -> Result<String, String> {
     })
 }
 
+pub fn pause_tube(address: &str, tube: &str, seconds: u32) -> Result<(), String> {
+    if !valid_tube_name(tube) {
+        return Err("Enter a valid tube name.".into());
+    }
+
+    run_action(async {
+        let client = bounded(connect(address)).await?;
+        mutation(client.pause_tube(tube, seconds)).await?;
+        Ok(())
+    })
+}
+
 pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
     run_action(async {
         let (mut socket, priority) = bounded(async {
@@ -610,6 +622,35 @@ mod tests {
         assert_eq!(looked_up.stats.priority, 0);
         assert_eq!(looked_up.payload.text(), Some("hello"));
         assert!(lookup_job(&endpoint, job_id + 1).unwrap().is_none());
+
+        assert!(pause_tube(&endpoint, "missing-tube", 60).is_err());
+        pause_tube(&endpoint, "integration-test", 60).unwrap();
+        let paused = snapshot(&endpoint).unwrap();
+        let tube = paused
+            .tubes
+            .iter()
+            .find(|tube| tube.name == "integration-test")
+            .unwrap();
+        assert!(tube.stats.as_ref().unwrap().pause_time_left > 0);
+        let default = paused
+            .tubes
+            .iter()
+            .find(|tube| tube.name == "default")
+            .unwrap();
+        assert_eq!(default.stats.as_ref().unwrap().pause_time_left, 0);
+        assert!(
+            consume(&endpoint, "integration-test".into())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            peek(&endpoint, "integration-test", JobQueue::Ready)
+                .unwrap()
+                .unwrap()
+                .id,
+            job_id
+        );
+        pause_tube(&endpoint, "integration-test", 0).unwrap();
 
         let socket = TcpStream::connect(address).unwrap();
         socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
