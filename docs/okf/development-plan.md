@@ -51,7 +51,7 @@ Check an item when its acceptance condition passes. Add a PR, CI run, or release
 - [x] Show connection state, server stats, and a searchable tube table with ready, reserved, delayed, and buried counts. The live test checks all four counts against a seeded tube.
 - [x] Show stats for the selected tube. Manual refresh updates the table and keeps the selection when the tube still exists.
 - [x] Add optional five-second auto-refresh, off at startup. Keep the selected tube and preview visible during refresh. Run one refresh at a time per tab and keep responses scoped to their tab.
-- [ ] Verify empty, disconnected, loading, and reconnect states against a real server.
+- [x] Verify empty, disconnected, loading, and reconnect states against a real server. On macOS with local Beanstalkd 1.13, the empty tube reported no ready jobs, pausing the server exposed the initial loading state, and stopping it showed Offline while retaining the last snapshot. After restart, the tab's Reconnect action restored the dashboard and Peek Ready displayed a newly seeded job that stayed ready.
 
 ### M3 · Inspect jobs and ship the first public release
 
