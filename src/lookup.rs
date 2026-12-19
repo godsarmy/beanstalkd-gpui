@@ -380,21 +380,17 @@ impl JobLookup {
                                             Button::new("lookup-copy")
                                                 .label("Copy payload")
                                                 .on_click(cx.listener(move |lookup, _, _, cx| {
-                                                    let busy = lookup
-                                                        .pending
-                                                        .is_some_and(|(pending, _)| pending == id);
-                                                    if let Some(card) = lookup.card_mut(id)
-                                                        && let Some(text) = card.job.payload.text()
-                                                    {
+                                                    let text = lookup
+                                                        .cards
+                                                        .iter()
+                                                        .find(|card| card.job.stats.id == id)
+                                                        .and_then(|card| card.job.payload.text());
+                                                    if let Some(text) = text {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(
                                                                 text.to_owned(),
                                                             ),
                                                         );
-                                                        if !busy {
-                                                            card.status = "Payload copied.".into();
-                                                        }
-                                                        cx.notify();
                                                     }
                                                 })),
                                         )
