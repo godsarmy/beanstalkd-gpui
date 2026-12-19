@@ -645,7 +645,10 @@ mod tests {
         assert_eq!(looked_up.payload.text(), Some("hello"));
         assert!(lookup_job(&endpoint, job_id + 1).unwrap().is_none());
 
-        assert!(pause_tube(&endpoint, "missing-tube", 60).is_err());
+        assert_eq!(
+            pause_tube(&endpoint, "missing-tube", 60).unwrap_err(),
+            "Server replied: NOT_FOUND"
+        );
         pause_tube(&endpoint, "integration-test", 60).unwrap();
         let paused = snapshot(&endpoint).unwrap();
         let tube = paused
@@ -848,6 +851,99 @@ mod tests {
             assert_eq!(reserved.job.payload.as_bytes(), bytes);
             reserved.cancel().unwrap();
         }
+
+        verify_send_with_missing_reply(address);
+    }
+
+    fn verify_send_with_missing_reply(address: std::net::SocketAddr) {
+        use std::io::Read;
+
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let proxy_address = proxy.local_addr().unwrap().to_string();
+        let payload = b"accepted before the reply was lost";
+        let id = thread::scope(|scope| {
+            let relay = scope.spawn(|| {
+                let deadline = Instant::now() + REQUEST_TIMEOUT;
+                let client = loop {
+                    match proxy.accept() {
+                        Ok((client, _)) => break client,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("Client did not connect to the test proxy: {error}"),
+                    }
+                };
+                client.set_nonblocking(false).unwrap();
+                client.set_read_timeout(Some(REQUEST_TIMEOUT * 2)).unwrap();
+                let server = TcpStream::connect(address).unwrap();
+                server.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+                let mut client = BufReader::new(client);
+                let mut server = BufReader::new(server);
+                let select = read_reply(&mut client);
+                assert_eq!(select, "use missing-reply-test\r\n");
+                server.get_mut().write_all(select.as_bytes()).unwrap();
+                let reply = read_reply(&mut server);
+                assert_eq!(reply, "USING missing-reply-test\r\n");
+                client.get_mut().write_all(reply.as_bytes()).unwrap();
+
+                let header = read_reply(&mut client);
+                assert_eq!(header, format!("put 812 0 60 {}\r\n", payload.len()));
+                let mut body = vec![0; payload.len() + 2];
+                client.read_exact(&mut body).unwrap();
+                assert_eq!(&body[..payload.len()], payload);
+                server.get_mut().write_all(header.as_bytes()).unwrap();
+                server.get_mut().write_all(&body).unwrap();
+                let reply = read_reply(&mut server);
+                let id = reply
+                    .trim_end()
+                    .strip_prefix("INSERTED ")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+
+                // Keep the client socket open so it times out waiting for INSERTED.
+                assert_eq!(
+                    client.read(&mut [0]).unwrap(),
+                    0,
+                    "client retried the write"
+                );
+                id
+            });
+            let result = send(
+                &proxy_address,
+                "missing-reply-test",
+                String::from_utf8(payload.to_vec()).unwrap(),
+                SendOptions {
+                    priority: 812,
+                    delay: 0,
+                    time_to_run: 60,
+                },
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "Outcome unknown. Check the job or queue before retrying."
+            );
+            relay.join().unwrap()
+        });
+
+        assert!(
+            matches!(proxy.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        let endpoint = address.to_string();
+        let job = lookup_job(&endpoint, id).unwrap().unwrap();
+        assert_eq!(job.stats.state, "ready");
+        assert_eq!(job.payload.as_bytes(), payload);
+        let snapshot = snapshot(&endpoint).unwrap();
+        let tube = snapshot
+            .tubes
+            .iter()
+            .find(|tube| tube.name == "missing-reply-test")
+            .unwrap();
+        assert_eq!(tube.stats.as_ref().unwrap().total_jobs, 1);
     }
 
     fn put_job(producer: &mut BufReader<TcpStream>, delay: u32, payload: &[u8]) -> u64 {
