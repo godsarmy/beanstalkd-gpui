@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Dashboard,
+    APP_ICON, Dashboard,
     profiles::{self, Appearance, Profile, Profiles},
 };
 
@@ -118,16 +118,82 @@ impl Connections {
     }
 
     fn show_about(window: &mut Window, cx: &mut App) {
-        window.open_dialog(cx, |dialog, _, _| {
-            dialog.title("About beanstalkd-gpui").child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(concat!("Version ", env!("CARGO_PKG_VERSION")))
-                    .child("Desktop client for Beanstalkd")
-                    .child("Apache License 2.0"),
-            )
+        window.open_dialog(cx, |dialog, _, cx| {
+            let theme = cx.theme();
+            dialog
+                .centered()
+                .width(px(420.))
+                .p_6()
+                .close_button(false)
+                .title(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(img(APP_ICON).size(px(56.)).flex_shrink_0())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_xl().font_semibold().child("Beanstalkd GPUI"))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_normal()
+                                        .text_color(theme.muted_foreground)
+                                        .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Desktop client for Beanstalkd"),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .pt_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Button::new("about-source")
+                                        .link()
+                                        .px_0()
+                                        .label("Source code")
+                                        .on_click(|_, _, cx| {
+                                            cx.open_url("https://github.com/godsarmy/beanstalkd-gpui");
+                                        }),
+                                )
+                                .child(
+                                    Button::new("about-license")
+                                        .link()
+                                        .px_0()
+                                        .label("Apache License 2.0")
+                                        .on_click(|_, _, cx| {
+                                            cx.open_url("https://github.com/godsarmy/beanstalkd-gpui/blob/main/LICENSE");
+                                        }),
+                                ),
+                        )
+                        .child(
+                            Button::new("about-close")
+                                .primary()
+                                .label("Close")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
         });
     }
 

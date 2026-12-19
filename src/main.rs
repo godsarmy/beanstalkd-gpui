@@ -24,10 +24,17 @@ use server::{JobQueue, ServerSnapshot, TubeSnapshot};
 
 assets::icon_assets!(ReservationIcons, [Bookmark]);
 
+const APP_ICON: &str = "app-icon.svg";
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../assets/app-icon.svg"
+            ))));
+        }
         if let Some(icon) = ReservationIcons.load(path)? {
             return Ok(Some(icon));
         }
