@@ -43,19 +43,11 @@ impl Action {
     }
 }
 
-#[derive(Default)]
-enum ActionPanel {
-    #[default]
-    Closed,
-    Menu,
-    Delay(Entity<InputState>),
-}
-
 struct JobCard {
     job: JobDetails,
     viewer: preview::Viewer,
     inspected: SystemTime,
-    panel: ActionPanel,
+    delay_input: Option<Entity<InputState>>,
     status: String,
 }
 
@@ -76,7 +68,7 @@ fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> boo
                 job,
                 viewer: preview::Viewer::default(),
                 inspected,
-                panel: ActionPanel::Closed,
+                delay_input: None,
                 status,
             },
         );
@@ -248,7 +240,7 @@ impl JobLookup {
         let Some(card) = self.card_mut(id) else {
             return;
         };
-        let ActionPanel::Delay(input) = &card.panel else {
+        let Some(input) = &card.delay_input else {
             return;
         };
         let delay = input.read(cx).value();
@@ -282,7 +274,7 @@ impl JobLookup {
             String::new()
         };
         if let Some(card) = self.card_mut(id) {
-            card.panel = ActionPanel::Closed;
+            card.delay_input = None;
             card.status = action.map_or("Refreshing job…", Action::pending).into();
         }
         cx.notify();
@@ -348,9 +340,14 @@ impl JobLookup {
         }));
     }
 
-    fn set_panel(&mut self, id: u64, panel: ActionPanel, cx: &mut Context<Self>) {
+    fn set_delay_input(
+        &mut self,
+        id: u64,
+        input: Option<Entity<InputState>>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(card) = self.card_mut(id) {
-            card.panel = panel;
+            card.delay_input = input;
             card.status.clear();
             cx.notify();
         }
@@ -393,23 +390,6 @@ impl JobLookup {
                     .disabled(busy)
                     .on_click(cx.listener(move |lookup, _, _, cx| lookup.request(id, None, cx))),
             )
-            .when(queued, |row| {
-                row.child(
-                    button("lookup-actions")
-                        .label("Actions")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |lookup, _, _, cx| {
-                            if let Some(card) = lookup.card_mut(id) {
-                                let panel = if matches!(card.panel, ActionPanel::Closed) {
-                                    ActionPanel::Menu
-                                } else {
-                                    ActionPanel::Closed
-                                };
-                                lookup.set_panel(id, panel, cx);
-                            }
-                        })),
-                )
-            })
             .child(
                 button("lookup-dismiss")
                     .label("Dismiss")
@@ -477,10 +457,7 @@ impl JobLookup {
                     )
                     .child(actions),
             )
-            .when(
-                queued && !matches!(card.panel, ActionPanel::Closed),
-                |view| view.child(self.render_actions(card, cx)),
-            )
+            .when(queued, |view| view.child(self.render_actions(card, cx)))
             .when(!card.status.is_empty(), |view| {
                 view.child(div().text_sm().child(card.status.clone()))
             })
@@ -518,22 +495,22 @@ impl JobLookup {
         let busy = self.pending.is_some();
         let row = div().flex().flex_wrap().items_end().gap_2();
         let back = || {
-            button("lookup-action-back").label("Back").on_click(
-                cx.listener(move |lookup, _, _, cx| lookup.set_panel(id, ActionPanel::Menu, cx)),
-            )
+            button("lookup-action-back")
+                .label("Cancel")
+                .on_click(cx.listener(move |lookup, _, _, cx| lookup.set_delay_input(id, None, cx)))
         };
-        match &card.panel {
-            ActionPanel::Closed => div(),
-            ActionPanel::Menu => row
+        match &card.delay_input {
+            None => row
                 .when(job.stats.state == "ready", |row| {
                     row.child(
                         button("lookup-delay")
                             .flex_shrink_0()
                             .label("Delay job")
+                            .disabled(busy)
                             .on_click(cx.listener(move |lookup, _, window, cx| {
                                 let input =
                                     cx.new(|cx| InputState::new(window, cx).placeholder("Seconds"));
-                                lookup.set_panel(id, ActionPanel::Delay(input), cx);
+                                lookup.set_delay_input(id, Some(input), cx);
                             })),
                     )
                 })
@@ -559,7 +536,7 @@ impl JobLookup {
                             lookup.confirm_delete(id, window, cx)
                         })),
                 ),
-            ActionPanel::Delay(input) => row
+            Some(input) => row
                 .child(
                     div()
                         .w(px(145.))

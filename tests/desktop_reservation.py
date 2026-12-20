@@ -363,7 +363,6 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     ui("key", "return").check_returncode()
     eventually(lambda: visible("Job #1 Ready", "Primary payload"), "Repeated lookup did not reveal the original card")
 
-    click("Actions", "inspector", "click-last")
     click("Delete job", "inspector", "click-last")
     eventually(lambda: visible("Cancel", "permanent"), "Lookup deletion confirmation did not open")
     ui("key", "escape").check_returncode()
