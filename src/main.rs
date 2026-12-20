@@ -7,7 +7,8 @@ mod server;
 
 use std::{
     cmp::Ordering,
-    time::{Duration, SystemTime},
+    collections::HashMap,
+    time::{Duration, Instant, SystemTime},
 };
 
 use connections::Connections;
@@ -273,6 +274,8 @@ struct Dashboard {
     selected_tube: Option<String>,
     pause_seconds: Entity<InputState>,
     tube_pause_task: Option<Task<()>>,
+    pause_observations: HashMap<String, (Instant, u32)>,
+    pause_clock: Option<Task<()>>,
     tube_pause_status: Option<(String, String)>,
     active: bool,
     reservation_opener: Option<String>,
@@ -387,6 +390,8 @@ impl Dashboard {
             selected_tube: None,
             pause_seconds,
             tube_pause_task: None,
+            pause_observations: HashMap::new(),
+            pause_clock: None,
             tube_pause_status: None,
             active: true,
             reservation_opener: None,
@@ -462,6 +467,7 @@ impl Dashboard {
         cx.notify();
 
         let address = self.address.clone();
+        let started = Instant::now();
         let fetch = cx.background_spawn(async move { server::snapshot(&address) });
         self.refresh_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
@@ -476,6 +482,26 @@ impl Dashboard {
                                 Some(format!("{name} disappeared during refresh."));
                             dashboard.reset_peek();
                         }
+                        let observed = Instant::now();
+                        let mut previous = std::mem::take(&mut dashboard.pause_observations);
+                        for tube in &snapshot.tubes {
+                            let last = previous.remove(&tube.name);
+                            // A refresh started before a pause acknowledgement may contain older stats.
+                            let state = match (&tube.stats, last) {
+                                (Ok(stats), last)
+                                    if last.is_none_or(|(time, _)| time < started) =>
+                                {
+                                    Some((observed, stats.pause_time_left))
+                                }
+                                (_, last) => last,
+                            };
+                            if let Some(state) = state {
+                                dashboard
+                                    .pause_observations
+                                    .insert(tube.name.clone(), state);
+                            }
+                        }
+                        dashboard.update_pause_clock(cx);
                         dashboard.snapshot = Some(snapshot);
                         dashboard.reorder(true, cx);
                         dashboard.refresh_error = None;
@@ -588,6 +614,56 @@ impl Dashboard {
         self.peek_viewer = preview::Viewer::default();
     }
 
+    fn pause_remaining(&self, tube: &str) -> Duration {
+        self.pause_observations
+            .get(tube)
+            .map_or(Duration::ZERO, |(observed, seconds)| {
+                Duration::from_secs((*seconds).into()).saturating_sub(observed.elapsed())
+            })
+    }
+
+    fn can_reserve(&self, tube: &str, cx: &App) -> bool {
+        self.tube_pause_task.is_none()
+            && self.pause_remaining(tube).is_zero()
+            && self.worker.read(cx).can_consume()
+    }
+
+    fn update_pause_clock(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let mut deadlines: Vec<_> = self
+            .pause_observations
+            .values()
+            .map(|(observed, seconds)| *observed + Duration::from_secs((*seconds).into()))
+            .filter(|deadline| *deadline > now)
+            .collect();
+        deadlines.sort_unstable();
+        deadlines.dedup();
+        self.pause_clock = (!deadlines.is_empty()).then(|| {
+            cx.spawn(async move |dashboard, cx| {
+                for deadline in deadlines {
+                    loop {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(remaining.min(Duration::from_secs(1)))
+                            .await;
+                        if dashboard.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                    if dashboard
+                        .update(cx, |dashboard, cx| dashboard.request_refresh(cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+        });
+    }
+
     fn apply_pause(&mut self, tube: String, seconds: u32, cx: &mut Context<Self>) {
         if self.tube_pause_task.is_some() {
             return;
@@ -604,12 +680,21 @@ impl Dashboard {
             let (tube, result) = work.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
                 dashboard.tube_pause_task = None;
+                if result.is_ok() {
+                    dashboard
+                        .pause_observations
+                        .insert(tube.clone(), (Instant::now(), seconds));
+                    dashboard.update_pause_clock(cx);
+                    dashboard.worker.update(cx, |worker, _| {
+                        worker.clear_reservation_status(&tube);
+                    });
+                }
                 let message = match result {
-                    Ok(()) if resume => format!("Resumed {tube}."),
-                    Ok(()) => format!("Paused {tube} for {seconds} seconds."),
-                    Err(error) => format!("{error} Target: {tube} on {}.", dashboard.address),
+                    Ok(()) if resume => Some(format!("Resumed {tube}.")),
+                    Ok(()) => None,
+                    Err(error) => Some(format!("{error} Target: {tube} on {}.", dashboard.address)),
                 };
-                dashboard.tube_pause_status = Some((tube, message));
+                dashboard.tube_pause_status = message.map(|message| (tube, message));
                 dashboard.request_refresh(cx);
                 cx.notify();
             });
@@ -645,7 +730,7 @@ impl Dashboard {
     fn reservation_bar(&self, cx: &mut Context<Self>) -> Div {
         let worker = self.worker.read(cx);
         let summary = worker.summary();
-        let status = worker.status();
+        let status = worker.general_status();
         div()
             .flex()
             .items_center()
@@ -976,14 +1061,11 @@ impl Dashboard {
     }
 
     fn tube_header(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
-        let pause_left = tube
-            .stats
-            .as_ref()
-            .ok()
-            .map_or(0, |stats| stats.pause_time_left);
+        let remaining = self.pause_remaining(&tube.name);
+        let pause_left = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
         let paused = pause_left > 0;
         let busy = self.tube_pause_task.is_some();
-        let can_reserve = self.worker.read(cx).can_consume();
+        let can_reserve = self.can_reserve(&tube.name, cx);
         let name = tube.name.clone();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -1016,7 +1098,7 @@ impl Dashboard {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(format!("Paused · {pause_left} s left at last update")),
+                                .child(format!("Paused · resumes in {pause_left} s")),
                         )
                     }),
             )
@@ -1054,6 +1136,18 @@ impl Dashboard {
                                 })),
                         ),
                 ),
+            )
+            .children(
+                self.tube_pause_status
+                    .as_ref()
+                    .filter(|(name, _)| name == &tube.name)
+                    .map(|(_, message)| div().text_sm().text_color(muted).child(message.clone())),
+            )
+            .children(
+                self.worker
+                    .read(cx)
+                    .reservation_status(&tube.name)
+                    .map(|status| div().text_sm().child(status)),
             )
     }
 
@@ -1143,7 +1237,7 @@ impl Dashboard {
                 guard.upgrade().is_some_and(|dashboard| {
                     let dashboard = dashboard.read(cx);
                     dashboard.selected_tube.as_deref() == Some(&target)
-                        && dashboard.worker.read(cx).can_consume()
+                        && dashboard.can_reserve(&target, cx)
                 })
             },
             move |cx| {
@@ -1182,6 +1276,9 @@ impl Dashboard {
                         .flex_col()
                         .gap_2()
                         .child(div().text_sm().child(scope.clone()))
+                        .child(div().text_sm().child(
+                            "Pausing blocks new reservations. You can still inspect queued jobs with Peek.",
+                        ))
                         .child(
                             div()
                                 .w(px(180.))
@@ -1277,16 +1374,6 @@ impl Dashboard {
                         .text_xs()
                         .text_color(muted)
                         .child("Peek without reserving"),
-                )
-            })
-            .when(short, |panel| {
-                panel.children(
-                    self.tube_pause_status
-                        .as_ref()
-                        .filter(|(tube, _)| self.selected_tube.as_deref() == Some(tube))
-                        .map(|(_, message)| {
-                            div().text_sm().text_color(muted).child(message.clone())
-                        }),
                 )
             });
 
@@ -1506,16 +1593,8 @@ impl Render for Dashboard {
             .child(self.server_header(short, viewport.width < px(640.), cx))
             .child(self.reservation_bar(cx))
             .children(
-                self.tube_pause_status
+                self.send_status
                     .as_ref()
-                    .filter(|(tube, _)| {
-                        !(short
-                            && self.inspector == Inspector::Tube
-                            && (!compact || !show_tube_list)
-                            && self.selected_tube.as_deref() == Some(tube))
-                    })
-                    .map(|(_, status)| status)
-                    .or(self.send_status.as_ref())
                     .map(|status| div().px_2().text_sm().truncate().child(status.clone())),
             )
             .child(workspace)

@@ -428,6 +428,18 @@ pub fn make_ready(address: &str, id: u64) -> Result<String, String> {
     })
 }
 
+pub fn tube_is_paused(address: &str, tube: &str) -> bool {
+    run_request(async {
+        let client = connect(address).await?;
+        client
+            .stats_tube(&tube.to_owned())
+            .await
+            .map(|stats| stats.pause_time_left > 0)
+            .map_err(|error| error.to_string())
+    })
+    .unwrap_or(false)
+}
+
 pub fn pause_tube(address: &str, tube: &str, seconds: u32) -> Result<(), String> {
     if !valid_tube_name(tube) {
         return Err("Enter a valid tube name.".into());
@@ -660,6 +672,7 @@ mod tests {
             "Server replied: NOT_FOUND"
         );
         pause_tube(&endpoint, "integration-test", 60).unwrap();
+        assert!(tube_is_paused(&endpoint, "integration-test"));
         let paused = snapshot(&endpoint).unwrap();
         let tube = paused
             .tubes
@@ -686,6 +699,7 @@ mod tests {
             job_id
         );
         pause_tube(&endpoint, "integration-test", 0).unwrap();
+        assert!(!tube_is_paused(&endpoint, "integration-test"));
 
         let socket = TcpStream::connect(address).unwrap();
         socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();

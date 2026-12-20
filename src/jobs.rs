@@ -377,7 +377,7 @@ impl Render for Composer {
 }
 
 enum WorkerResult {
-    Consumed(Option<Box<Reservation>>),
+    Consumed(Box<Reservation>),
     Message(String),
 }
 
@@ -443,6 +443,23 @@ impl Worker {
         }
     }
 
+    pub fn general_status(&self) -> Option<String> {
+        self.tube.is_none().then(|| self.status()).flatten()
+    }
+
+    pub fn reservation_status(&self, tube: &str) -> Option<String> {
+        (self.tube.as_deref() == Some(tube))
+            .then(|| self.status())
+            .flatten()
+    }
+
+    pub fn clear_reservation_status(&mut self, tube: &str) {
+        if !self.busy && self.tube.as_deref() == Some(tube) {
+            self.tube = None;
+            self.status = None;
+        }
+    }
+
     pub fn reserved_job_id(&self) -> Option<u64> {
         self.reservation
             .as_ref()
@@ -473,8 +490,14 @@ impl Worker {
         let address = self.address.clone();
         let target = format!("{tube} on {address}");
         self.start(cx, move || {
-            server::consume(&address, tube)
-                .map(|result| WorkerResult::Consumed(result.map(Box::new)))
+            server::consume(&address, tube.clone())
+                .map(|result| match result {
+                    Some(reservation) => WorkerResult::Consumed(Box::new(reservation)),
+                    None if server::tube_is_paused(&address, &tube) => WorkerResult::Message(
+                        format!("No job could be reserved from {tube} because it was paused."),
+                    ),
+                    None => WorkerResult::Message(format!("No job could be reserved from {tube}.")),
+                })
                 .map_err(|error| format!("{error} Reservation target: {target}."))
         });
     }
@@ -534,6 +557,7 @@ impl Worker {
             return;
         };
         self.expiry_task = None;
+        self.tube = None;
         let target = format!(
             "job #{} in {} on {}",
             reservation.job.id, reservation.tube, self.address
@@ -589,14 +613,11 @@ impl Worker {
             let result = work.await;
             let _ = worker.update(cx, |worker, cx| {
                 worker.busy = false;
-                worker.tube = None;
                 worker.status = match result {
-                    Ok(WorkerResult::Consumed(Some(reservation))) => {
+                    Ok(WorkerResult::Consumed(reservation)) => {
+                        worker.tube = None;
                         worker.hold_reservation(reservation, cx);
                         None
-                    }
-                    Ok(WorkerResult::Consumed(None)) => {
-                        Some("No ready messages in this tube.".into())
                     }
                     Ok(WorkerResult::Message(message)) | Err(message) => Some(message),
                 };
