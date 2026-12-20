@@ -262,6 +262,8 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     scroll("tubes", -630)
     anchor = eventually(lambda: item if (item := left()) and item != first else None,
                         "Wheel input did not move the tube list")
+    assert not visible("Look up"), "Job search leaked into the Tube tab"
+    click("Jobs", "inspector")
     for job in range(1, 11):
         lookup(job)
     assert left() == anchor, "Lookup moved the tube list"
@@ -313,15 +315,22 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     ui("bounds", "520", "732").check_returncode()
     eventually(lambda: visible("Back to tubes", "Look up"), "Compact results were lost on resize")
     click("Back to tubes")
-    eventually(lambda: visible("ter tubes", "Look up"), "Compact list did not restore both searches")
+    eventually(lambda: visible("ter tubes", "Jobs") and not visible("Look up"), "Compact list did not restore its filter and Jobs shortcut")
     click("Jobs")
-    eventually(lambda: visible("Back to tubes"), "Compact Jobs selector did not restore results")
+    eventually(lambda: visible("Back to tubes", "Look up"), "Compact Jobs shortcut did not restore search and results")
     ui("key", "end").check_returncode()
     eventually(lambda: visible("Job #1 Ready"), "End did not move the compact results to the last card")
     ui("key", "home").check_returncode()
     eventually(lambda: visible("Job #10 Ready"), "Home did not restore the first result")
     ui("bounds", "820", "732").check_returncode()
-    click("Tube", "inspector")
+    ui("lookup-field").check_returncode()
+    ui("key", "select-all").check_returncode()
+    ui("type", "draft id").check_returncode()
+    click("Tube", "inspector", "click-first")
+    eventually(lambda: not visible("Look up"), "Search stayed visible after switching to Tube")
+    click("Jobs", "inspector")
+    eventually(lambda: visible("draft id", "Job #10 Ready"), "Switching tabs lost the draft or results")
+    click("Tube", "inspector", "click-first")
     eventually(lambda: visible("Primary payload"), "Changing views lost the Peek")
     ui("connection-menu").check_returncode()
     click("All connections")
@@ -329,6 +338,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     time.sleep(0.4)
     click("Secondary")
     eventually(lambda: visible("2 of 2") or visible("2of2"), "The secondary server did not load")
+    click("Jobs", "inspector")
     lookup(1)
     eventually(lambda: visible("Secondary payload"), "The second tab showed the wrong payload")
     ui("connection-menu").check_returncode()
@@ -363,7 +373,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
 
 def exercise_recovery(helper, app_pid, primary_port, primary_server):
     ui, visible, click = desktop(helper, app_pid)
-    click("Tube", "inspector")
+    click("Tube", "inspector", "click-first")
     eventually(lambda: visible("Primary payload"), "The primary preview was lost")
     click("Auto-refresh")
     time.sleep(0.4)
@@ -393,7 +403,7 @@ def exercise_minimum_composer(helper, app_pid, port):
     time.sleep(0.3)
     if visible("Back to tubes"):
         click("Back to tubes")
-    eventually(lambda: visible("Send job", "Look up", "Version"), "Minimum-size controls clipped")
+    eventually(lambda: visible("Send job", "Jobs", "Version"), "Minimum-size controls clipped")
     click("Send job")
     eventually(lambda: visible("Payload", "Close"), "Composer footer or Payload clipped")
     time.sleep(0.4)

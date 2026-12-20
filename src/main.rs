@@ -19,6 +19,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         scroll::ScrollableElement,
         switch::Switch,
+        tab::{Tab, TabBar},
     },
     prelude::FluentBuilder,
     *,
@@ -481,23 +482,6 @@ impl Dashboard {
         }
     }
 
-    fn choose_inspector(
-        &mut self,
-        inspector: Inspector,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_inspector(inspector, cx);
-        if panel_layout(window.viewport_size().width) == PanelLayout::Compact {
-            match inspector {
-                Inspector::Tube => self.tube_focus.focus(window, cx),
-                Inspector::Jobs => self
-                    .lookup
-                    .update(cx, |lookup, cx| lookup.focus_results(window, cx)),
-            }
-        }
-    }
-
     fn show_inspector(&mut self, inspector: Inspector, cx: &mut Context<Self>) {
         self.inspector = inspector;
         self.compact_inspector = true;
@@ -635,7 +619,12 @@ impl Dashboard {
             .children(status.map(|status| div().min_w_0().truncate().child(status)))
     }
 
-    fn tube_toolbar(&self, columns: bool, cx: &mut Context<Self>) -> Div {
+    fn tube_toolbar(
+        &self,
+        columns: bool,
+        jobs_shortcut: Option<Button>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let muted = cx.theme().muted_foreground;
         div()
             .flex()
@@ -655,7 +644,8 @@ impl Dashboard {
                             self.snapshot
                                 .as_ref()
                                 .map_or(0, |snapshot| snapshot.tubes.len())
-                        ))),
+                        )))
+                    .children(jobs_shortcut),
             )
             .child(
                 div()
@@ -1155,39 +1145,37 @@ impl Render for Dashboard {
         let border = cx.theme().border;
         let preview_height =
             ((viewport.height - px(if short { 185. } else { 235. })) / 2.).clamp(px(32.), px(220.));
-        let filter = self.tube_toolbar(columns, cx);
         let lookup_form = self.lookup.clone();
         let jobs_count = lookup_form.read(cx).count();
-        let show_list = !compact || !self.compact_inspector;
-        let selectors = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .px_2()
+        let show_tube_list = !compact || !self.compact_inspector;
+        let jobs_tab = || {
+            button("lookup-inspector")
+                .label(format!("Jobs ({jobs_count})"))
+                .on_click(cx.listener(|dashboard, _, window, cx| {
+                    dashboard.show_inspector(Inspector::Jobs, cx);
+                    dashboard
+                        .lookup
+                        .update(cx, |lookup, cx| lookup.focus_results(window, cx));
+                }))
+        };
+
+        let tabs = TabBar::new(("inspector-tabs", cx.entity_id()))
+            .mx_2()
+            .underline()
             .flex_shrink_0()
-            .when(compact && self.compact_inspector, |bar| {
-                bar.child(button("back-to-tubes").label("Back to tubes").on_click(
+            .selected_index(usize::from(self.inspector == Inspector::Jobs))
+            .child(Tab::new().label("Tube"))
+            .child(Tab::new().label(format!("Jobs ({jobs_count})")))
+            .when(compact, |tabs| {
+                tabs.prefix(button("back-to-tubes").label("Back to tubes").on_click(
                     cx.listener(|dashboard, _, window, cx| dashboard.back_to_tubes(window, cx)),
                 ))
             })
-            .child(
-                button("tube-inspector")
-                    .label("Tube")
-                    .selected(self.inspector == Inspector::Tube && (!compact || !show_list))
-                    .on_click(cx.listener(|dashboard, _, window, cx| {
-                        dashboard.choose_inspector(Inspector::Tube, window, cx)
-                    })),
-            )
-            .child(
-                button("lookup-inspector")
-                    .label(format!("Jobs ({jobs_count})"))
-                    .selected(self.inspector == Inspector::Jobs && (!compact || !show_list))
-                    .on_click(cx.listener(|dashboard, _, window, cx| {
-                        dashboard.choose_inspector(Inspector::Jobs, window, cx)
-                    })),
-            );
-
-        let inspector_body = (!compact || !show_list).then(|| match self.inspector {
+            .on_click(cx.listener(|dashboard, index, _, cx| {
+                dashboard.show_inspector([Inspector::Tube, Inspector::Jobs][*index], cx);
+            }));
+        let filter = self.tube_toolbar(columns, (compact && show_tube_list).then(jobs_tab), cx);
+        let inspector_body = (!compact || !show_tube_list).then(|| match self.inspector {
             Inspector::Tube => {
                 let selected = self.snapshot.as_ref().and_then(|snapshot| {
                     snapshot
@@ -1217,9 +1205,7 @@ impl Render for Dashboard {
                         ))
                     })
                     .when(selected.is_none(), |body| {
-                        body.child(div().p_2().child(
-                            "Select a tube to inspect its next job, or enter a job ID above.",
-                        ))
+                        body.child(div().p_2().child("Select a tube to inspect its next job."))
                     }),
                 )
             }
@@ -1227,30 +1213,31 @@ impl Render for Dashboard {
                 .lookup
                 .update(cx, |lookup, cx| lookup.results(preview_height, cx)),
         });
-        let workspace = div().flex_1().min_h_0().min_w_0().flex();
-        let workspace = if compact && short && show_list {
-            workspace
+        let inspector = || {
+            div()
+                .flex()
                 .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
                 .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .child(div().flex_1().min_w_0().child(filter))
-                        .child(div().flex_1().min_w_0().child(lookup_form).child(selectors)),
-                )
-                .child(self.tube_rows(false, tube_width, cx))
-        } else if compact {
-            workspace
-                .flex_col()
-                .gap_1()
-                .when(show_list, |workspace| workspace.child(filter))
-                .child(lookup_form)
-                .child(selectors)
-                .when(show_list, |workspace| {
-                    workspace.child(self.tube_rows(false, tube_width, cx))
+                .child(tabs)
+                .when(self.inspector == Inspector::Jobs, |panel| {
+                    panel.child(lookup_form)
                 })
                 .children(inspector_body)
+        };
+        let workspace = div().flex_1().min_h_0().min_w_0().flex();
+        let workspace = if compact {
+            workspace
+                .flex_col()
+                .gap_1()
+                .when(show_tube_list, |workspace| {
+                    workspace
+                        .child(filter)
+                        .child(self.tube_rows(false, tube_width, cx))
+                })
+                .when(!show_tube_list, |workspace| workspace.child(inspector()))
         } else {
             workspace
                 .child(
@@ -1271,18 +1258,7 @@ impl Render for Dashboard {
                         .child(filter)
                         .child(self.tube_rows(columns, tube_width, cx)),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .gap_1()
-                        .child(lookup_form)
-                        .child(selectors)
-                        .children(inspector_body),
-                )
+                .child(inspector())
         };
 
         div()

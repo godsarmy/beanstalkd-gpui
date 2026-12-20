@@ -178,13 +178,20 @@ let lines = (originalLines + invertedLines).sorted { $0.1.midY > $1.1.midY }
 if command == "text" {
   for line in lines where panelContains(line.box.midX, target) { print(line.text) }
 } else {
-  let candidates = command == "click-last" ? Array(lines.reversed()) : originalLines + invertedLines
+  let candidates: [(text: String, box: CGRect, match: Int)]
+  switch command {
+  case "click-first": candidates = lines
+  case "click-last": candidates = Array(lines.reversed())
+  default: candidates = originalLines + invertedLines
+  }
   let matches = candidates.filter {
     panelContains($0.box.midX, clickPanel) && (
       $0.text == match || (target == "Filter tubes" && $0.text.hasSuffix("ter tubes"))
       || (target == "Find job by ID" && $0.text.hasSuffix("job by ID")))
   }
-  guard let box = (matches.first(where: { $0.match == 2 }) ?? matches.first)?.box else { exit(3) }
+  let preferred = command == "click-first" ? matches.first
+    : (matches.first(where: { $0.match == 2 }) ?? matches.first)
+  guard let box = preferred?.box else { exit(3) }
   let x = box.midX * bounds.width - (command == "lookup-field" ? 115 : 0)
   let y = bounds.minY + (1 - box.midY) * bounds.height + (command == "field-below" ? 22 : 0)
   let point = CGPoint(x: bounds.minX + x, y: y)

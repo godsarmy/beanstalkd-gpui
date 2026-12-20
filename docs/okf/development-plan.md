@@ -46,8 +46,8 @@ Connect → find a tube by name or count → peek → read the payload. A known 
 Local · 127.0.0.1:11300 · Connected      Updated 4 s ago   [Refresh] [Auto-refresh every 5 s]
 Ready 16     Reserved 0     Delayed 9     Buried 0                [Server details] [Send job]
 
-[Filter tubes…       ]                    4 of 4 │ [Find job by ID…           ] [Look up]
-Tube          Ready ↓  Reserved  Delayed  Buried │ [Tube] [Jobs (3)]
+[Filter tubes…       ]                    4 of 4 │ [Tube] [Jobs (3)]
+Tube          Ready ↓  Reserved  Delayed  Buried │
 ─────────────────────────────────────────────────┼───────────────────────────────────────────
 > webhooks         12         0        6       0 │ webhooks                     [Tube actions]
   billing           3         0        2       0 │ Inspect without reserving
@@ -56,7 +56,7 @@ Tube          Ready ↓  Reserved  Delayed  Buried │ [Tube] [Jobs (3)]
                                                  │ { "event": "order.created" }
 ```
 
-Everything above the horizontal rule stays in place. **Jobs (3)** replaces the right body with three lookup cards. Each body scrolls independently when it overflows. Below 800 px, opening a tube replaces the list and **Back to tubes** restores the previous view.
+Everything above the horizontal rule stays in place. **Jobs (3)** opens the pinned **Find job by ID** form above three lookup cards. Each body scrolls independently when it overflows. Below 800 px, opening a tube or choosing the **Jobs (n)** shortcut replaces the list. **Back to tubes** restores the list.
 
 ## Technical decisions
 
@@ -159,7 +159,7 @@ Implement M6.1–M6.5 in order. The key interaction is **two independent vertica
 | --- | --- | --- |
 | App and server | Tabs, server controls, summary, active reservation | Nothing |
 | Left panel | **Filter tubes**, result count, sort controls or column headings | Tube rows only |
-| Right panel | **Find job by ID**, **Look up**, **Tube** and **Jobs (n)** selectors | Selected tube details or the full stack of job cards |
+| Right panel | **Tube** and **Jobs (n)** tabs, with **Find job by ID** and **Look up** pinned in **Jobs** | Selected tube details or the full stack of job cards |
 | Dialog | Title and footer actions | Form or reservation body, when needed |
 
 Use these starting dimensions in logical pixels. Centralize the decisions in a testable layout helper. Adjust measured spacing if needed to pass the size checks.
@@ -168,9 +168,9 @@ Use these starting dimensions in logical pixels. Centralize the decisions in a t
 | --- | --- |
 | 1,080 and above | Two panels with a divider. Start the left at 46% with at least 480 px. Show Tube, Ready, Reserved, Delayed, and Buried if they fit. Use stacked rows when the actual content needs more room. |
 | 800–1,079 | Keep both panels visible at the default size. Give the left about 44% and use stacked rows with the tube name above a strip of counts and muted labels. Use compact sort controls. Let Peek buttons wrap. |
-| 520–799 | Show one body at a time. Start with the tube list. Keep **Filter tubes** and **Find job by ID** accessible together above it. Opening a row or submitting a valid ID shows the inspector with **Back to tubes** and the pinned ID field. Back restores the list. |
+| 520–799 | Show one body at a time. Start with the tube list. Keep **Filter tubes** and a **Jobs (n)** shortcut above it. Opening a row or the shortcut shows the corresponding tab with **Back to tubes**. Back restores the list. |
 
-At short heights, condense the fixed header first. Keep the endpoint, status, four totals, active search controls, and reservation access visible. Put secondary controls in **Server details** if needed. Leave room for at least one usable row or result. At 820 × 700, show both search fields and at least four tube rows without scrolling.
+At short heights, condense the fixed header first. Keep the endpoint, status, four totals, active search controls, and reservation access visible. Put secondary controls in **Server details** if needed. Leave room for at least one usable row or result. At 820 × 700, show the tube filter, the search field when **Jobs** is selected, and at least four tube rows without scrolling.
 
 #### M6.2 · Wire the scrollbars and preserve position
 
@@ -199,7 +199,7 @@ At short heights, condense the fixed header first. Keep the endpoint, status, fo
 #### M6.4 · Put lookup in the right panel
 
 - [x] Keep one `JobLookup` entity per tab. Split its current `Render` output into the pinned ID form and a scrollable results body. Reuse `input`, `parse_job_id`, `submit`, `request`, and `render_job`. Have both Enter and **Look up** follow one submission path. Notify `Dashboard` of a valid submission so it can open **Jobs** immediately. Avoid mounting the same input twice as layouts change.
-- [x] Default the right panel to **Tube** with “Select a tube to inspect its next job, or enter a job ID above.” The ID field always searches the active server across all tubes, independent of the filter and selection. **Jobs (n)** shows the number of retained cards. Switching views preserves both sets of state. In compact mode, remember the last inspector view when returning to the list and provide a way back to **Jobs (n)** without resubmitting.
+- [x] Default the right panel to **Tube** with “Select a tube to inspect its next job.” The pinned ID field in **Jobs** searches the active server across all tubes, independent of the filter and selection. **Jobs (n)** shows the number of retained cards. Switching views preserves both sets of state. In compact mode, remember the last inspector view when returning to the list and provide a way back to **Jobs (n)** without resubmitting.
 - [x] Keep one pending lookup or lookup action at a time. Disable duplicate submission while pending. Show the requested ID during loading. If the user changes views or tabs before completion, update the originating tab in the background and leave the new view, scroll, and focus alone.
 - [x] Use a single vertical list for all result cards. Show job ID, state, tube, and inspection time first, then payload and metadata. Keep **Refresh job**, **Actions**, and a labeled dismiss control on each eligible card. Dismissing a card affects local history only. Keep the existing protection against dismissing a pending write.
 
