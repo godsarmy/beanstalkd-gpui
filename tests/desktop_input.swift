@@ -153,8 +153,11 @@ func recognize(_ image: CIImage, target: String) throws -> [(text: String, box: 
   return (request.results ?? []).compactMap { result in
     guard let candidate = result.topCandidates(1).first else { return nil }
     let alternatives = target == "Server details" ? [target, "Server detsils"] : [target]
+    let match = target == "Refresh"
+      ? candidate.string.range(of: #"(?<![\w-])Refresh\b"#, options: [.regularExpression, .caseInsensitive])
+      : alternatives.compactMap({ candidate.string.range(of: $0, options: [.caseInsensitive]) }).first
     if !target.isEmpty,
-       let range = alternatives.compactMap({ candidate.string.range(of: $0, options: [.caseInsensitive]) }).first,
+       let range = match,
        let box = try? candidate.boundingBox(for: range) {
       let exact = alternatives.contains { $0.caseInsensitiveCompare(candidate.string) == .orderedSame }
       return (target, box.boundingBox, exact ? 2 : 1)

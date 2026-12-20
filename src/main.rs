@@ -1393,17 +1393,18 @@ impl Dashboard {
                     .child(self.refresh_switch(cx))
                     .child(
                         button("refresh")
-                            .label(if self.refreshing {
-                                "Refreshing…"
-                            } else if self.refresh_error.is_some() {
+                            .flex_shrink_0()
+                            .when(self.refreshing, |button| button.primary())
+                            .label(if self.refresh_error.is_some() {
                                 "Reconnect"
                             } else {
                                 "Refresh"
                             })
-                            .disabled(self.refreshing)
-                            .on_click(
-                                cx.listener(|dashboard, _, _, cx| dashboard.request_refresh(cx)),
-                            ),
+                            .on_click(cx.listener(|dashboard, _, _, cx| {
+                                if !dashboard.refreshing {
+                                    dashboard.request_refresh(cx);
+                                }
+                            })),
                     )
                     .when(!narrow, |row| row.child(self.send_button(cx))),
             )
@@ -1470,7 +1471,7 @@ impl Dashboard {
 
     fn refresh_switch(&self, cx: &mut Context<Self>) -> Switch {
         Switch::new("auto-refresh")
-            .label(format!("Auto-refresh · {} s", self.refresh_seconds))
+            .label("Auto-refresh")
             .checked(self.poll_task.is_some())
             .on_change(
                 cx.listener(|dashboard, enabled, _, cx| dashboard.set_auto_refresh(*enabled, cx)),
