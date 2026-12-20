@@ -12,12 +12,13 @@ use std::{
 
 use connections::Connections;
 use gpui_kit::{
-    base::{Disableable, ElementExt, Selectable, StyledExt},
+    base::{Disableable, ElementExt, StyledExt},
     component::{
-        ActiveTheme, Root, Sizable, WindowExt,
+        ActiveTheme, IndexPath, Root, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         scroll::ScrollableElement,
+        select::{Select, SelectEvent, SelectItem, SelectState},
         switch::Switch,
         tab::{Tab, TabBar},
     },
@@ -89,6 +90,25 @@ enum TubeSort {
     Name,
     Ready(bool),
     Buried(bool),
+}
+
+impl SelectItem for TubeSort {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        match self {
+            Self::Name => "Tube name (A–Z)",
+            Self::Ready(true) => "Most ready jobs",
+            Self::Ready(false) => "Fewest ready jobs",
+            Self::Buried(true) => "Most buried jobs",
+            Self::Buried(false) => "Fewest buried jobs",
+        }
+        .into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        self
+    }
 }
 
 fn count_width(count: u64) -> Pixels {
@@ -231,7 +251,7 @@ struct Dashboard {
     refresh_task: Option<Task<()>>,
     search: Entity<InputState>,
     matching: Vec<String>,
-    sort: TubeSort,
+    tube_sort: Entity<SelectState<Vec<TubeSort>>>,
     row_scroll: ScrollHandle,
     columns: bool,
     tube_scroll: ScrollHandle,
@@ -259,6 +279,7 @@ struct Dashboard {
     peek: PeekState,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
+    _sort_subscription: Subscription,
     _jobs_subscriptions: [Subscription; 4],
 }
 
@@ -276,6 +297,27 @@ impl Dashboard {
                 cx.notify();
             }
         });
+        let tube_sort = cx.new(|cx| {
+            SelectState::new(
+                vec![
+                    TubeSort::Name,
+                    TubeSort::Ready(true),
+                    TubeSort::Ready(false),
+                    TubeSort::Buried(true),
+                    TubeSort::Buried(false),
+                ],
+                Some(IndexPath::default()),
+                window,
+                cx,
+            )
+        });
+        let sort_subscription = cx.subscribe(
+            &tube_sort,
+            |dashboard, _, _: &SelectEvent<Vec<TubeSort>>, cx| {
+                dashboard.reorder(false, cx);
+                cx.notify();
+            },
+        );
         let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let worker = cx.new(|cx| jobs::Worker::new(address.clone(), window, cx));
         let pause_seconds = cx.new(|cx| {
@@ -324,7 +366,7 @@ impl Dashboard {
             refresh_task: None,
             search,
             matching: Vec::new(),
-            sort: TubeSort::Name,
+            tube_sort,
             row_scroll: ScrollHandle::new(),
             columns: false,
             tube_scroll: ScrollHandle::new(),
@@ -351,6 +393,7 @@ impl Dashboard {
             peek: PeekState::Idle,
             peek_task: None,
             _search_subscription: subscription,
+            _sort_subscription: sort_subscription,
             _jobs_subscriptions: jobs_subscriptions,
         };
         dashboard.refresh(cx);
@@ -448,11 +491,23 @@ impl Dashboard {
         }));
     }
 
+    fn current_tube_sort(&self, cx: &App) -> TubeSort {
+        self.tube_sort
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn reorder(&mut self, preserve_anchor: bool, cx: &App) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        let next = matching_tubes(&snapshot.tubes, &self.search.read(cx).value(), self.sort);
+        let next = matching_tubes(
+            &snapshot.tubes,
+            &self.search.read(cx).value(),
+            self.current_tube_sort(cx),
+        );
         if preserve_anchor {
             if self.matching != next {
                 let top = self.row_scroll.top_item();
@@ -660,70 +715,33 @@ impl Dashboard {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .when(columns, |row| row.pl(px(5.)).pr(px(13.)).gap_2())
-                    .text_xs()
-                    .text_color(muted)
-                    .children(
-                        [
-                            ("Tube", TubeSort::Name),
-                            ("Ready", TubeSort::Ready(true)),
-                            ("Reserved", TubeSort::Name),
-                            ("Delayed", TubeSort::Name),
-                            ("Buried", TubeSort::Buried(true)),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(index, (label, sort))| {
-                            if matches!(index, 2 | 3) {
-                                return columns
-                                    .then(|| div().flex_1().min_w_0().text_right().child(label));
-                            }
-                            let direction = match (self.sort, sort) {
-                                (TubeSort::Name, TubeSort::Name) => " ↑",
-                                (TubeSort::Ready(true), TubeSort::Ready(_))
-                                | (TubeSort::Buried(true), TubeSort::Buried(_)) => " ↓",
-                                (TubeSort::Ready(false), TubeSort::Ready(_))
-                                | (TubeSort::Buried(false), TubeSort::Buried(_)) => " ↑",
-                                _ => "",
-                            };
-                            Some(
-                                div()
-                                    .when(columns, |header| {
-                                        header
-                                            .flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .when(index > 0, |header| header.justify_end())
-                                    })
-                                    .child(
-                                        button(label)
-                                            .ghost()
-                                            .when(columns, |button| button.px_0())
-                                            .when(!columns, |button| button.px_1())
-                                            .small()
-                                            .selected(!direction.is_empty())
-                                            .label(format!("{label}{direction}"))
-                                            .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                                dashboard.sort = match (dashboard.sort, sort) {
-                                                    (
-                                                        TubeSort::Ready(descending),
-                                                        TubeSort::Ready(_),
-                                                    ) => TubeSort::Ready(!descending),
-                                                    (
-                                                        TubeSort::Buried(descending),
-                                                        TubeSort::Buried(_),
-                                                    ) => TubeSort::Buried(!descending),
-                                                    (_, sort) => sort,
-                                                };
-                                                dashboard.reorder(false, cx);
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                        }),
+                    .gap_2()
+                    .child(div().text_sm().text_color(muted).child("Sort by"))
+                    .child(
+                        div().w(rems(10.)).child(
+                            Select::new(&self.tube_sort)
+                                .small()
+                                .accessibility_label("Sort tubes by"),
+                        ),
                     ),
             )
+            .when(columns, |toolbar| {
+                toolbar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pl(px(5.))
+                        .pr(px(13.))
+                        .gap_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(div().flex_1().min_w_0().child("Tube"))
+                        .children(
+                            ["Ready", "Reserved", "Delayed", "Buried"]
+                                .map(|label| div().flex_1().min_w_0().text_right().child(label)),
+                        ),
+                )
+            })
     }
 
     fn tube_rows(
@@ -732,6 +750,7 @@ impl Dashboard {
         panel_width: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let sort = self.current_tube_sort(cx);
         let theme = cx.theme();
         let border = theme.border;
         let accent = theme.accent;
@@ -845,7 +864,7 @@ impl Dashboard {
                             |(index, label): (usize, &str)| {
                                 let value = counts.map(|counts| counts[index]);
                                 let active = matches!(
-                                    (index, self.sort),
+                                    (index, sort),
                                     (0, TubeSort::Ready(_)) | (3, TubeSort::Buried(_))
                                 );
                                 div()
