@@ -5,8 +5,10 @@ use gpui_kit::{
     component::{
         ActiveTheme, Theme, ThemeMode, WindowExt,
         button::ButtonVariants,
+        dialog::DialogId,
         input::{Input, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
     *,
@@ -36,9 +38,11 @@ pub struct Connections {
     profiles: Profiles,
     tabs: Vec<ServerTab>,
     active_tab: Option<usize>,
-    closing: Option<EntityId>,
     _appearance_subscription: Subscription,
     editor: Editor,
+    editor_dialog: Option<DialogId>,
+    editor_scroll: ScrollHandle,
+    profiles_scroll: ScrollHandle,
     error: Option<String>,
     name: Entity<InputState>,
     host: Entity<InputState>,
@@ -79,9 +83,11 @@ impl Connections {
             profiles,
             tabs: Vec::new(),
             active_tab: None,
-            closing: None,
             _appearance_subscription: appearance_subscription,
             editor: Editor::Closed,
+            editor_dialog: None,
+            editor_scroll: ScrollHandle::new(),
+            profiles_scroll: ScrollHandle::new(),
             error,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name")),
             host: cx.new(|cx| InputState::new(window, cx).placeholder("Hostname or IP")),
@@ -205,9 +211,16 @@ impl Connections {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.deactivate(window, cx);
         self.active_tab = Some(self.tabs.len());
-        self.tabs
-            .push(Self::build_tab(name, address, profile, window, cx));
+        self.tabs.push(Self::build_tab(
+            name,
+            address,
+            profile,
+            self.profiles.refresh_seconds,
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -215,10 +228,11 @@ impl Connections {
         name: String,
         address: String,
         profile: Option<usize>,
+        refresh_seconds: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ServerTab {
-        let dashboard = cx.new(|cx| Dashboard::new(address, window, cx));
+        let dashboard = cx.new(|cx| Dashboard::new(address, refresh_seconds, window, cx));
         let subscription = cx.observe(&dashboard, |_, _, cx| cx.notify());
         ServerTab {
             name,
@@ -228,9 +242,22 @@ impl Connections {
         }
     }
 
-    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.active_tab = Some(index);
-        self.closing = None;
+    fn deactivate(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.active_tab {
+            self.tabs[index]
+                .dashboard
+                .update(cx, |dashboard, cx| dashboard.deactivate(window, cx));
+        }
+    }
+
+    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab != Some(index) {
+            self.deactivate(window, cx);
+            self.active_tab = Some(index);
+            self.tabs[index]
+                .dashboard
+                .update(cx, |dashboard, cx| dashboard.activate(window, cx));
+        }
         self.remember_selection(cx);
     }
 
@@ -248,13 +275,23 @@ impl Connections {
         cx.notify();
     }
 
-    fn request_close(&mut self, id: EntityId, cx: &mut Context<Self>) {
+    fn request_close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter().find(|tab| tab.dashboard.entity_id() == id) else {
             return;
         };
-        if tab.dashboard.read(cx).close_warning(cx).is_some() {
-            self.closing = Some(id);
-            cx.notify();
+        if let Some(warning) = tab.dashboard.read(cx).close_warning(cx) {
+            let owner = cx.weak_entity();
+            crate::jobs::confirm(
+                window,
+                cx,
+                "Close tab",
+                format!("Close {}? {warning}", tab.name),
+                false,
+                |_| true,
+                move |cx| {
+                    let _ = owner.update(cx, |connections, cx| connections.close_tab(id, cx));
+                },
+            );
         } else {
             self.close_tab(id, cx);
         }
@@ -269,7 +306,6 @@ impl Connections {
             return;
         };
         let closing_saved_tab = self.tabs.remove(index).profile.is_some();
-        self.closing = None;
         self.active_tab = match self.active_tab {
             Some(active) if self.tabs.is_empty() || active == index => {
                 self.tabs.len().checked_sub(1).map(|last| index.min(last))
@@ -277,6 +313,11 @@ impl Connections {
             Some(active) if active > index => Some(active - 1),
             active => active,
         };
+        if let Some(index) = self.active_tab {
+            self.tabs[index]
+                .dashboard
+                .update(cx, |dashboard, _| dashboard.active = true);
+        }
         if closing_saved_tab || self.active_tab.is_some() {
             self.remember_selection(cx);
         }
@@ -296,14 +337,43 @@ impl Connections {
         };
         self.name.update(cx, |state, cx| {
             state.set_value(name, window, cx);
-            state.focus(window, cx);
         });
         if matches!(editor, Editor::Add) {
             self.host
-                .update(cx, |state, cx| state.set_value("localhost", window, cx));
+                .update(cx, |state, cx| state.set_value("127.0.0.1", window, cx));
             self.port
                 .update(cx, |state, cx| state.set_value("11300", window, cx));
         }
+        self.editor_scroll.set_offset(point(px(0.), px(0.)));
+        let owner = cx.weak_entity();
+        let title = if matches!(editor, Editor::Add) {
+            "New connection"
+        } else {
+            "Rename connection"
+        };
+        self.editor_dialog = Some(window.open_dialog(cx, move |dialog, window, cx| {
+            let form = owner.upgrade().map(|owner| {
+                owner.update(cx, |connections, cx| connections.editor_form(window, cx))
+            });
+            let owner = owner.clone();
+            dialog
+                .title(title)
+                .centered()
+                .width(px(460.))
+                .close_button(false)
+                .overlay_closable(false)
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, _, cx| {
+                    let _ = owner.update(cx, |connections, cx| {
+                        connections.editor = Editor::Closed;
+                        connections.editor_dialog = None;
+                        connections.error = None;
+                        cx.notify();
+                    });
+                    true
+                })
+                .child(div().children(form))
+        }));
         cx.notify();
     }
 
@@ -328,9 +398,114 @@ impl Connections {
             }),
         };
         if let Err(error) = result {
+            let (input, index) = if Profile::validated_name(&self.name.read(cx).value()).is_err() {
+                (&self.name, 0)
+            } else if matches!(self.editor, Editor::Add)
+                && Profile::validated_host(&self.host.read(cx).value()).is_err()
+            {
+                (&self.host, 1)
+            } else if matches!(self.editor, Editor::Add)
+                && Profile::validated_port(&self.port.read(cx).value()).is_err()
+            {
+                (&self.port, 2)
+            } else {
+                (&self.name, 0)
+            };
+            self.editor_scroll.scroll_to_item(index);
+            input.read(cx).focus_handle(cx).focus(window, cx);
             self.error = Some(error);
-            cx.notify();
         }
+        if matches!(self.editor, Editor::Closed)
+            && let Some(id) = self.editor_dialog.take()
+        {
+            window.close_dialog_by_id(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn editor_form(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .vertical_scrollbar(&self.editor_scroll)
+                    .child(
+                        div()
+                            .id("connection-fields")
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .max_h(
+                                window.viewport_size().height
+                                    - px(if self.error.is_some() { 200. } else { 155. }),
+                            )
+                            .overflow_y_scroll()
+                            .track_scroll(&self.editor_scroll)
+                            .pr_3()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child("Name")
+                                    .child(Input::new(&self.name)),
+                            )
+                            .when(matches!(self.editor, Editor::Add), |form| {
+                                form.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child("Host")
+                                        .child(Input::new(&self.host)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(120.))
+                                        .child("Port")
+                                        .child(Input::new(&self.port)),
+                                )
+                            }),
+                    ),
+            )
+            .children(self.error.as_ref().map(|error| {
+                div()
+                    .id("connection-validation")
+                    .max_h(px(42.))
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("cancel-connection")
+                            .label("Cancel")
+                            .on_click(cx.listener(|connections, _, window, cx| {
+                                connections.editor = Editor::Closed;
+                                connections.editor_dialog = None;
+                                connections.error = None;
+                                window.close_dialog(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("save-connection")
+                            .primary()
+                            .label(if matches!(self.editor, Editor::Add) {
+                                "Save and Connect"
+                            } else {
+                                "Rename"
+                            })
+                            .on_click(cx.listener(|connections, _, window, cx| {
+                                connections.save_editor(window, cx)
+                            })),
+                    ),
+            )
     }
 
     fn rename(&mut self, id: EntityId, cx: &mut Context<Self>) -> Result<(), String> {
@@ -360,7 +535,7 @@ impl Connections {
 
     fn connect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter().position(|tab| tab.profile == Some(index)) {
-            self.select_tab(tab, cx);
+            self.select_tab(tab, window, cx);
         } else {
             let profile = &self.profiles.entries[index];
             self.open_tab(
@@ -376,6 +551,157 @@ impl Connections {
         cx.notify();
     }
 
+    fn saved_connections(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(
+                self.profiles
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, profile)| {
+                        button(("saved-connection", index))
+                            .ghost()
+                            .flex_shrink_0()
+                            .label(format!("{} · {}", profile.name, profile.address()))
+                            .on_click(cx.listener(move |connections, _, window, cx| {
+                                connections.connect(index, window, cx);
+                            }))
+                    }),
+            )
+    }
+
+    fn open_profiles(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let content = owner
+                .update(cx, |connections, cx| {
+                    div()
+                        .relative()
+                        .vertical_scrollbar(&connections.profiles_scroll)
+                        .child(
+                            div()
+                                .id("saved-profiles")
+                                .max_h(window.viewport_size().height - px(155.))
+                                .overflow_y_scroll()
+                                .track_scroll(&connections.profiles_scroll)
+                                .when(connections.profiles.entries.is_empty(), |list| {
+                                    list.child("No saved connections.")
+                                })
+                                .children(connections.profiles.entries.iter().enumerate().map(
+                                    |(index, profile)| {
+                                        button(("profile", index))
+                                            .ghost()
+                                            .w_full()
+                                            .justify_start()
+                                            .label(format!(
+                                                "{} · {}",
+                                                profile.name,
+                                                profile.address()
+                                            ))
+                                            .on_click(cx.listener(
+                                                move |connections, _, window, cx| {
+                                                    window.close_dialog(cx);
+                                                    connections.connect(index, window, cx);
+                                                },
+                                            ))
+                                    },
+                                )),
+                        )
+                })
+                .ok();
+            dialog
+                .title("All connections")
+                .centered()
+                .width(px(460.))
+                .child(div().children(content))
+                .footer(
+                    div().flex().justify_end().child(
+                        button("close-profiles")
+                            .label("Close")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+                )
+        });
+    }
+
+    fn edit_refresh_interval(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let seconds = self.profiles.refresh_seconds.to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(seconds));
+        let error = cx.new(|_| None::<String>);
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let field = input.clone();
+            let feedback = error.clone();
+            let owner = owner.clone();
+            dialog
+                .title("Auto-refresh interval")
+                .centered()
+                .width(px(390.))
+                .overlay_closable(false)
+                .close_button(false)
+                .on_ok(|_, _, _| false)
+                .child(
+                    div()
+                        .child("Seconds between refreshes")
+                        .child(Input::new(&input))
+                        .children(error.read(cx).iter().cloned()),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            button("cancel-refresh-interval")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            button("save-refresh-interval")
+                                .primary()
+                                .label("Save")
+                                .on_click(move |_, window, cx| {
+                                    let Ok(seconds @ 1..) =
+                                        field.read(cx).value().trim().parse::<u32>()
+                                    else {
+                                        feedback.update(cx, |error, cx| {
+                                            *error = Some(
+                                                "Enter a positive whole number of seconds.".into(),
+                                            );
+                                            cx.notify();
+                                        });
+                                        field.update(cx, |input, cx| input.focus(window, cx));
+                                        window.refresh();
+                                        return;
+                                    };
+                                    let result = owner.update(cx, |connections, cx| {
+                                        let mut updated = connections.profiles.clone();
+                                        updated.refresh_seconds = seconds;
+                                        if !connections.persist(updated, cx) {
+                                            return connections.error.clone();
+                                        }
+                                        None
+                                    });
+                                    match result {
+                                        Ok(None) => window.close_dialog(cx),
+                                        Ok(Some(message)) => {
+                                            feedback.update(cx, |error, cx| {
+                                                *error = Some(message);
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        }
+                                        Err(_) => window.close_dialog(cx),
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn persist(&mut self, updated: Profiles, cx: &mut Context<Self>) -> bool {
         let result = self
             .path
@@ -385,8 +711,14 @@ impl Connections {
         cx.notify();
         match result {
             Ok(()) => {
+                if updated.refresh_seconds != self.profiles.refresh_seconds {
+                    for tab in &self.tabs {
+                        tab.dashboard.update(cx, |dashboard, cx| {
+                            dashboard.set_refresh_interval(updated.refresh_seconds, cx)
+                        });
+                    }
+                }
                 self.profiles = updated;
-                self.editor = Editor::Closed;
                 self.error = None;
                 true
             }
@@ -401,7 +733,7 @@ impl Connections {
 impl Render for Connections {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
-        let mut panel = div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -427,6 +759,8 @@ impl Render for Connections {
                                 let id = tab.dashboard.entity_id();
                                 let status = tab.dashboard.read(cx).tab_status();
                                 let selected = self.active_tab == Some(index);
+                                let reservation =
+                                    tab.dashboard.read(cx).worker.read(cx).reserved_job_id();
                                 div()
                                     .flex()
                                     .flex_shrink_0()
@@ -438,13 +772,18 @@ impl Render for Connections {
                                         button(("server-tab", id))
                                             .ghost()
                                             .max_w(px(235.))
-                                            .label(format!("{} · {status}", tab.name))
+                                            .label(format!("{status} · {}", tab.name))
                                             .tooltip(format!("{} · {status}", tab.name))
                                             .selected(selected)
-                                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                                connections.select_tab(index, cx)
-                                            })),
+                                            .on_click(cx.listener(
+                                                move |connections, _, window, cx| {
+                                                    connections.select_tab(index, window, cx)
+                                                },
+                                            )),
                                     )
+                                    .children(reservation.map(|id| {
+                                        div().px_1().text_sm().child(format!("Reserved #{id}"))
+                                    }))
                                     .child(
                                         button(("tab-actions", id))
                                             .ghost()
@@ -493,9 +832,11 @@ impl Render for Connections {
                                             .ghost()
                                             .label("×")
                                             .accessibility_label(format!("Close {} tab", tab.name))
-                                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                                connections.request_close(id, cx)
-                                            })),
+                                            .on_click(cx.listener(
+                                                move |connections, _, window, cx| {
+                                                    connections.request_close(id, window, cx)
+                                                },
+                                            )),
                                     )
                             })),
                     )
@@ -522,7 +863,7 @@ impl Render for Connections {
                                 move |menu, _, _| {
                                     let editor = owner.clone();
                                     let mut menu =
-                                        menu.item(PopupMenuItem::new("New Connection…").on_click(
+                                        menu.item(PopupMenuItem::new("New connection").on_click(
                                             move |_, window, cx| {
                                                 let _ = editor.update(cx, |connections, cx| {
                                                     connections.edit(Editor::Add, window, cx);
@@ -568,7 +909,16 @@ impl Render for Connections {
                                             }),
                                         );
                                     }
-                                    menu
+                                    let all = owner.clone();
+                                    menu.separator().item(
+                                        PopupMenuItem::new("All connections").on_click(
+                                            move |_, window, cx| {
+                                                let _ = all.update(cx, |connections, cx| {
+                                                    connections.open_profiles(window, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
                                 }
                             }),
                     )
@@ -576,15 +926,27 @@ impl Render for Connections {
                         button("app-menu")
                             .ghost()
                             .icon(assets::IconName::Settings)
-                            .tooltip("App Menu")
-                            .accessibility_label("App Menu")
+                            .tooltip("Settings")
+                            .accessibility_label("Settings")
                             .dropdown_menu_with_anchor(Anchor::TopRight, {
                                 let owner = cx.weak_entity();
                                 let appearance = self.profiles.appearance;
                                 let unavailable = self.path.is_err();
                                 move |menu, window, cx| {
                                     let owner = owner.clone();
-                                    menu.submenu("Appearance", window, cx, move |menu, _, _| {
+                                    let interval_owner = owner.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Auto-refresh interval…")
+                                            .disabled(unavailable)
+                                            .on_click(move |_, window, cx| {
+                                                let _ =
+                                                    interval_owner.update(cx, |connections, cx| {
+                                                        connections
+                                                            .edit_refresh_interval(window, cx)
+                                                    });
+                                            }),
+                                    )
+                                    .submenu("Appearance", window, cx, move |menu, _, _| {
                                         [
                                             (Appearance::System, "System"),
                                             (Appearance::Light, "Light"),
@@ -623,91 +985,10 @@ impl Render for Connections {
                             }),
                     ),
             );
-        if let Some(id) = self.closing
-            && let Some(tab) = self.tabs.iter().find(|tab| tab.dashboard.entity_id() == id)
-        {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(format!(
-                        "Close {}? {}",
-                        tab.name,
-                        tab.dashboard.read(cx).close_warning(cx).unwrap_or("")
-                    ))
-                    .child(
-                        button("confirm-close")
-                            .danger()
-                            .label("Close Tab")
-                            .on_click(cx.listener(move |connections, _, _, cx| {
-                                connections.close_tab(id, cx)
-                            })),
-                    )
-                    .child(button("keep-tab").label("Keep Open").on_click(cx.listener(
-                        |connections, _, _, cx| {
-                            connections.closing = None;
-                            cx.notify();
-                        },
-                    ))),
-            );
-        }
-
-        if !matches!(self.editor, Editor::Closed) {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .border_1()
-                    .border_color(border)
-                    .rounded_md()
-                    .child(div().font_semibold().child(match self.editor {
-                        Editor::Rename(_) => "Rename Connection",
-                        _ => "New Connection",
-                    }))
-                    .child(div().child("Name").child(Input::new(&self.name)))
-                    .when(matches!(self.editor, Editor::Add), |form| {
-                        form.child(div().child("Host").child(Input::new(&self.host)))
-                            .child(
-                                div()
-                                    .w(px(120.))
-                                    .child("Port")
-                                    .child(Input::new(&self.port)),
-                            )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                button("save-connection")
-                                    .primary()
-                                    .label(if matches!(self.editor, Editor::Add) {
-                                        "Save and Connect"
-                                    } else {
-                                        "Rename"
-                                    })
-                                    .on_click(cx.listener(|connections, _, window, cx| {
-                                        connections.save_editor(window, cx)
-                                    })),
-                            )
-                            .child(button("cancel-connection").label("Cancel").on_click(
-                                cx.listener(|connections, _, _, cx| {
-                                    connections.editor = Editor::Closed;
-                                    connections.error = None;
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            );
-        }
-
         let panel = panel.children(
             self.error
                 .as_ref()
+                .filter(|_| self.editor_dialog.is_none())
                 .map(|error| div().text_sm().child(error.clone())),
         );
         let active = self
@@ -727,7 +1008,34 @@ impl Render for Connections {
                     .overflow_hidden()
                     .children(active.clone())
                     .when(active.is_none(), |empty| {
-                        empty.child(div().p_5().child("Use + to open or add a server."))
+                        empty.child(
+                            div()
+                                .id("connection-home")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .child(
+                                div()
+                                    .p_5()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(
+                                        button("new-connection")
+                                            .primary()
+                                            .label("New connection")
+                                            .disabled(self.path.is_err())
+                                            .on_click(cx.listener(|connections, _, window, cx| {
+                                                connections.edit(Editor::Add, window, cx);
+                                            })),
+                                    )
+                                    .child("For a local server, use host 127.0.0.1 and port 11300.")
+                                    .when(!self.profiles.entries.is_empty(), |home| {
+                                        home.child("Saved connections")
+                                            .child(self.saved_connections(cx))
+                                    }),
+                            ),
+                        )
                     }),
             )
     }

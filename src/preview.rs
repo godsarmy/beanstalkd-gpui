@@ -1,12 +1,21 @@
-use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
-use std::fmt::Write;
+use gpui_kit::{
+    base::StyledExt,
+    component::{
+        ActiveTheme, WindowExt, button::ButtonVariants, notification::Notification,
+        scroll::ScrollableElement,
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use std::{cell::Cell, fmt::Write, rc::Rc, sync::Arc};
 
 const MAX_PREVIEW_CHARS: usize = 16_384;
 const MAX_HEX_BYTES: usize = 1024;
 
+#[derive(Clone)]
 pub struct Payload {
-    bytes: Vec<u8>,
-    pretty_json: Option<String>,
+    bytes: Arc<[u8]>,
+    pretty_json: Option<Arc<str>>,
 }
 
 impl Payload {
@@ -14,7 +23,10 @@ impl Payload {
         let pretty_json = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|value| serde_json::to_string_pretty(&value).ok());
-        Self { bytes, pretty_json }
+        Self {
+            bytes: bytes.into(),
+            pretty_json: pretty_json.map(Arc::from),
+        }
     }
 
     pub fn text(&self) -> Option<&str> {
@@ -55,73 +67,161 @@ fn payload_preview(payload: &str) -> (&str, bool) {
     }
 }
 
-pub fn payload_panel(id: &'static str, payload: &Payload, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .w_full()
-        .child(div().text_sm().child("Payload preview"))
-        .child(payload_body(id, payload, false, cx))
+#[derive(Default)]
+pub struct BodyHeight(Rc<Cell<Pixels>>);
+
+impl BodyHeight {
+    pub fn preview_cap(&self, fallback: Pixels) -> Pixels {
+        let measured = self.0.get();
+        if measured > px(0.) {
+            (measured / 2.).min(px(220.))
+        } else {
+            fallback
+        }
+    }
+
+    pub fn measure(&self) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let measured = self.0.clone();
+        move |bounds, window, _| {
+            if measured.replace(bounds.size.height) != bounds.size.height {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        }
+    }
 }
 
-pub fn payload_body(id: &'static str, payload: &Payload, raw: bool, cx: &App) -> Div {
-    let original = payload.text();
-    let bytes = payload.as_bytes();
-    let text = if raw {
-        None
-    } else {
-        payload.pretty_json.as_deref()
-    }
-    .or(original);
-    let (text, truncated) = match text {
-        Some(text) => {
-            let (text, truncated) = payload_preview(text);
-            (text.to_owned(), truncated)
-        }
-        None => {
-            let length = bytes.len().min(MAX_HEX_BYTES);
-            (hex_preview(&bytes[..length]), length < bytes.len())
-        }
-    };
-    let theme = cx.theme();
-    let content = if text.is_empty() {
-        div()
-            .font_family(theme.font_family.clone())
-            .italic()
-            .text_color(theme.muted_foreground)
-            .child("Empty payload")
-    } else {
-        div()
-            .font_family(theme.mono_font_family.clone())
-            .child(text)
-    };
+#[derive(Default)]
+pub struct Viewer {
+    raw: Rc<Cell<bool>>,
+    scroll: ScrollHandle,
+}
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .when(original.is_none(), |panel| {
-            panel.child(
+impl Viewer {
+    pub fn render(
+        &self,
+        id: impl Into<ElementId>,
+        payload: &Payload,
+        height: Pixels,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let raw = self.raw.clone();
+        let mode = raw.get();
+        let payload_to_copy = payload.clone();
+        let mode_scroll = self.scroll.clone();
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .child(
                 div()
-                    .text_sm()
-                    .child(format!("Binary payload · {} bytes", bytes.len())),
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().text_sm().font_semibold().child("Payload"))
+                    .when(payload.has_formatted_json(), |row| {
+                        row.child(
+                            crate::button("payload-mode")
+                                .ghost()
+                                .label(if mode { "Formatted JSON" } else { "Raw" })
+                                .on_click(move |_, window, _| {
+                                    raw.set(!mode);
+                                    mode_scroll.set_offset(point(px(0.), px(0.)));
+                                    window.refresh();
+                                }),
+                        )
+                    })
+                    .when(payload.text().is_some(), |row| {
+                        row.child(
+                            crate::button("payload-copy")
+                                .ghost()
+                                .label("Copy original text")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(text) = payload_to_copy.text() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            text.to_owned(),
+                                        ));
+                                        window.push_notification(
+                                            Notification::success("Copied original text"),
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        )
+                    }),
             )
-        })
-        .child(
+            .child(self.body(payload, mode, height, cx))
+    }
+
+    fn body(&self, payload: &Payload, raw: bool, height: Pixels, cx: &App) -> Div {
+        let original = payload.text();
+        let bytes = payload.as_bytes();
+        let text = if raw {
+            None
+        } else {
+            payload.pretty_json.as_deref()
+        }
+        .or(original);
+        let (text, truncated) = match text {
+            Some(text) => {
+                let (text, truncated) = payload_preview(text);
+                (text.to_owned(), truncated)
+            }
+            None => {
+                let length = bytes.len().min(MAX_HEX_BYTES);
+                (hex_preview(&bytes[..length]), length < bytes.len())
+            }
+        };
+        let theme = cx.theme();
+        let content = if text.is_empty() {
             div()
-                .id(id)
-                .w_full()
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .p_2()
-                .text_sm()
-                .child(content),
-        )
-        .when(truncated, |panel| panel.child("Preview truncated."))
+                .font_family(theme.font_family.clone())
+                .italic()
+                .text_color(theme.muted_foreground)
+                .child("Empty payload")
+        } else {
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .child(text)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(original.is_none(), |panel| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .child(format!("Binary payload · {} bytes", bytes.len())),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .vertical_scrollbar(&self.scroll)
+                    .child(
+                        div()
+                            .id("payload-body")
+                            .w_full()
+                            .max_h(height)
+                            .track_scroll(&self.scroll)
+                            .overflow_y_scroll()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.border)
+                            .p_2()
+                            .text_sm()
+                            .pr_4()
+                            .child(content),
+                    ),
+            )
+            .when(truncated, |panel| panel.child("Preview truncated."))
+    }
 }
 
 #[cfg(test)]

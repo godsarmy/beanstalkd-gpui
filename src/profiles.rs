@@ -24,6 +24,16 @@ impl Profile {
 
     pub fn from_fields(name: &str, host: &str, port: &str) -> Result<Self, String> {
         let name = Self::validated_name(name)?;
+        let host = Self::validated_host(host)?;
+        let port = Self::validated_port(port)?;
+        Ok(Self {
+            name: name.into(),
+            host: host.into(),
+            port,
+        })
+    }
+
+    pub fn validated_host(host: &str) -> Result<&str, String> {
         let host = host.trim();
         let host = host
             .strip_prefix('[')
@@ -38,17 +48,15 @@ impl Profile {
         {
             return Err("Enter a hostname or IP address in Host and put the port in Port.".into());
         }
-        let port = port
-            .trim()
+        Ok(host)
+    }
+
+    pub fn validated_port(port: &str) -> Result<u16, String> {
+        port.trim()
             .parse::<u16>()
             .ok()
             .filter(|port| *port != 0)
-            .ok_or_else(|| "Enter a port from 1 to 65535.".to_string())?;
-        Ok(Self {
-            name: name.into(),
-            host: host.into(),
-            port,
-        })
+            .ok_or_else(|| "Enter a port from 1 to 65535.".to_string())
     }
 
     pub fn address(&self) -> String {
@@ -69,7 +77,13 @@ pub enum Appearance {
     Dark,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub const DEFAULT_REFRESH_SECONDS: u32 = 5;
+
+fn default_refresh_seconds() -> u32 {
+    DEFAULT_REFRESH_SECONDS
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profiles {
     pub entries: Vec<Profile>,
     pub active: Option<usize>,
@@ -77,6 +91,20 @@ pub struct Profiles {
     pub recent: Vec<usize>,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default = "default_refresh_seconds")]
+    pub refresh_seconds: u32,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            active: None,
+            recent: Vec::new(),
+            appearance: Appearance::System,
+            refresh_seconds: DEFAULT_REFRESH_SECONDS,
+        }
+    }
 }
 
 impl Profiles {
@@ -125,6 +153,9 @@ impl Profiles {
 }
 
 pub fn config_path() -> Result<PathBuf, String> {
+    if let Some(directory) = std::env::var_os("BEANSTALKD_GPUI_CONFIG_DIR") {
+        return Ok(PathBuf::from(directory).join("connections.json"));
+    }
     dirs::config_dir()
         .map(|dir| dir.join("beanstalkd-gpui").join("connections.json"))
         .ok_or_else(|| "Could not locate the user configuration directory.".into())
@@ -157,6 +188,9 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
     }
     profiles.select(stored.active);
     profiles.appearance = stored.appearance;
+    if stored.refresh_seconds > 0 {
+        profiles.refresh_seconds = stored.refresh_seconds;
+    }
     Ok(profiles)
 }
 
@@ -205,15 +239,38 @@ mod tests {
     }
 
     #[test]
+    fn reloads_profiles_older_than_the_recent_shortcuts() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("connections.json");
+        let mut profiles = Profiles::default();
+        for index in 0..4 {
+            let profile =
+                Profile::from_fields(&format!("Server {index}"), "127.0.0.1", "11300").unwrap();
+            profiles.add_profile(profile).unwrap();
+            profiles.select(Some(index));
+        }
+        save(&path, &profiles).unwrap();
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.entries.len(), 4);
+        assert_eq!(restored.entries[0].name, "Server 0");
+        assert_eq!(restored.recent, [3, 2, 1]);
+        assert_eq!(restored.active, Some(3));
+    }
+
+    #[test]
     fn restores_appearance_and_defaults_for_existing_configs() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("connections.json");
         fs::write(&path, r#"{"entries":[],"active":null}"#).unwrap();
         let mut profiles = load(&path).unwrap();
         assert_eq!(profiles.appearance, Appearance::System);
+        assert_eq!(profiles.refresh_seconds, 5);
         profiles.appearance = Appearance::Dark;
+        profiles.refresh_seconds = 12;
         save(&path, &profiles).unwrap();
-        assert_eq!(load(&path).unwrap().appearance, Appearance::Dark);
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.appearance, Appearance::Dark);
+        assert_eq!(restored.refresh_seconds, 12);
     }
 
     #[test]

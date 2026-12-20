@@ -204,7 +204,7 @@ fn job_response<T>(response: Result<T, BeanstalkError>) -> Result<Option<T>, Bea
     }
 }
 
-fn valid_tube_name(name: &str) -> bool {
+pub fn valid_tube_name(name: &str) -> bool {
     (1..=200).contains(&name.len())
         && !name.starts_with('-')
         && name
@@ -368,7 +368,7 @@ impl Reservation {
     pub fn cancel(self) -> Result<String, String> {
         let id = self.job.id;
         self.finish(format!("delete {id}"), "DELETED")?;
-        Ok(format!("Canceled job #{id}."))
+        Ok(format!("Deleted job #{id}."))
     }
 
     pub fn bury(self) -> Result<String, String> {
@@ -402,11 +402,21 @@ impl Reservation {
     }
 }
 
-pub fn cancel(address: &str, id: u64) -> Result<String, String> {
+pub fn delete_queued(address: &str, tube: &str, id: u64) -> Result<String, String> {
     run_action(async {
         let client = bounded(connect(address)).await?;
+        let stats = bounded(async {
+            client
+                .stats_job(id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await?;
+        if stats.tube != tube || !matches!(stats.state.as_str(), "ready" | "delayed" | "buried") {
+            return Err(format!("Job #{id} is no longer queued in {tube}."));
+        }
         mutation(client.delete(id)).await?;
-        Ok(format!("Canceled job #{id}."))
+        Ok(format!("Deleted job #{id}."))
     })
 }
 
@@ -778,7 +788,8 @@ mod tests {
         assert_eq!(deferred.stats.priority, 812);
         assert_eq!(deferred.stats.delay, 60);
         assert!(consume(&endpoint, "action-test".into()).unwrap().is_none());
-        cancel(&endpoint, reserved_id).unwrap();
+        assert!(delete_queued(&endpoint, "wrong-tube", reserved_id).is_err());
+        delete_queued(&endpoint, "action-test", reserved_id).unwrap();
         assert!(lookup_job(&endpoint, reserved_id).unwrap().is_none());
 
         send_message().unwrap();
@@ -795,8 +806,9 @@ mod tests {
         let other = consume(&endpoint, "action-test".into()).unwrap().unwrap();
         assert_ne!(other.job.id, target.id);
         assert!(delay_job(&endpoint, other.job.id, 30).is_err());
+        assert!(delete_queued(&endpoint, "action-test", other.job.id).is_err());
         other.cancel().unwrap();
-        cancel(&endpoint, target.id).unwrap();
+        delete_queued(&endpoint, "action-test", target.id).unwrap();
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
@@ -824,7 +836,7 @@ mod tests {
             lookup_job(&endpoint, id).unwrap().unwrap().stats.state,
             "ready"
         );
-        cancel(&endpoint, id).unwrap();
+        delete_queued(&endpoint, "action-test", id).unwrap();
 
         producer
             .get_mut()

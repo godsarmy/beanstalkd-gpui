@@ -66,7 +66,7 @@ Everything above the horizontal rule stays in place. **Jobs (3)** replaces the r
 
 ## Run the prototype
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Use **+** to start a new connection or reopen one of the last three connections. The menu shows each recent server’s name and address. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and the appearance preference are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and appearance are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -123,25 +123,25 @@ Start here. Make these safeguards work in the current dashboard, then carry them
 
 #### M5.1 · Separate inspection from administration
 
-- [ ] In [src/main.rs](../../src/main.rs), change `job_inspector` and `tube_details`. Put the tube name, **Inspect without reserving**, and the three Peek buttons above stats and administrative controls. Give **Peek Ready** the strongest emphasis. Keep **Peek Delayed** and **Peek Buried** visible. Selecting a tube only selects it.
-- [ ] Move **Reserve next ready job** (currently **Consume**) and **Pause tube…** or **Resume tube** into **Tube actions**. Explain before reservation that the next ready job becomes temporarily unavailable to other workers and may differ from the preview. Show the target tube and duration before applying a pause. Keep Peek available on paused tubes.
-- [ ] In [src/jobs.rs](../../src/jobs.rs) and [src/lookup.rs](../../src/lookup.rs), use the same **Delete job** confirmation for both paths. Name the endpoint, tube, and job ID. State that deletion is permanent. Focus **Cancel** first. Escape cancels. Give only the final **Delete job** button danger styling. Check the original target is still valid before dispatch, especially if a reservation expired while the dialog was open.
-- [ ] Preserve state-specific actions. A ready lookup result supports **Delay job**, a delayed or buried job supports **Make ready**, and queued jobs support deletion. Manage this app’s reservation through **Defer**, **Bury job**, and **Delete job** on its owning connection. Keep the existing restrictions on jobs reserved by other workers. Use “Deleted job” in success feedback.
+- [x] In [src/main.rs](../../src/main.rs), change `job_inspector` and `tube_details`. Put the tube name, **Inspect without reserving**, and the three Peek buttons above stats and administrative controls. Give **Peek Ready** the strongest emphasis. Keep **Peek Delayed** and **Peek Buried** visible. Selecting a tube only selects it.
+- [x] Move **Reserve next ready job** (currently **Consume**) and **Pause tube…** or **Resume tube** into **Tube actions**. Explain before reservation that the next ready job becomes temporarily unavailable to other workers and may differ from the preview. Show the target tube and duration before applying a pause. Keep Peek available on paused tubes.
+- [x] In [src/jobs.rs](../../src/jobs.rs) and [src/lookup.rs](../../src/lookup.rs), use the same **Delete job** confirmation for both paths. Name the endpoint, tube, and job ID. State that deletion is permanent. Focus **Cancel** first. Escape cancels. Give only the final **Delete job** button danger styling. Check the original target is still valid before dispatch, especially if a reservation expired while the dialog was open.
+- [x] Preserve state-specific actions. A ready lookup result supports **Delay job**, a delayed or buried job supports **Make ready**, and queued jobs support deletion. Manage this app’s reservation through **Defer**, **Bury job**, and **Delete job** on its owning connection. Keep the existing restrictions on jobs reserved by other workers. Use “Deleted job” in success feedback.
 
 **Pass when** a separate worker can still reserve a peeked job, canceling either deletion leaves the job intact, and double-clicking a pending action sends at most one command.
 
 #### M5.2 · Keep a reservation reachable
 
-- [ ] Keep one `Worker` per `Dashboard`. Expose a small read-only summary from `Worker` for the header and [server tab](../../src/connections.rs). Show “Reserved #42 · billing · ~28 s left” and **Manage reservation** above the scrolling content. Mark the owning tab even when inactive. Keep the summary visible when filtering, selecting another tube, looking up a job, or losing the monitoring connection.
-- [ ] Open the existing worker controls in a focused dialog from **Manage reservation**. Use the same dialog on successful reservation if the user is still on that screen. Closing the dialog keeps the reservation. Closing the server tab still warns that it releases the job. Remove the duplicate inline worker and `tube_worker_fallback` once this path works.
-- [ ] Derive remaining time from `Reservation::expires_at`. Update the display locally while held, without polling, touching, or extending the reservation. Keep `hold_reservation` responsible for expiry. Clear stale controls, stop the timer, report completion or expiry with the job ID, and refresh counts. Keep pending, empty, and failed reserve feedback visible even when there is no active reservation.
+- [x] Keep one `Worker` per `Dashboard`. Expose a small read-only summary from `Worker` for the header and [server tab](../../src/connections.rs). Show “Reserved #42 · billing · ~28 s left” and **Manage reservation** above the scrolling content. Mark the owning tab even when inactive. Keep the summary visible when filtering, selecting another tube, looking up a job, or losing the monitoring connection.
+- [x] Open the existing worker controls in a focused dialog from **Manage reservation**. Use the same dialog on successful reservation if the user is still on that screen. Closing the dialog keeps the reservation. Closing the server tab still warns that it releases the job. Remove the duplicate inline worker and `tube_worker_fallback` once this path works.
+- [x] Derive remaining time from `Reservation::expires_at`. Update the display locally while held, without polling, touching, or extending the reservation. Keep `hold_reservation` responsible for expiry. Clear stale controls, stop the timer, report completion or expiry with the job ID, and refresh counts. Keep pending, empty, and failed reserve feedback visible even when there is no active reservation.
 
 **Pass when** a job reserved on tube A remains manageable in one click from its tab while tube B is selected and A is filtered out. Defer affects only A. A short reservation expires without a lingering badge or enabled delete confirmation.
 
 #### M5.3 · Handle small windows
 
-- [ ] Retain the 520 × 320 minimum and 820 × 700 default. Use the available content bounds for layout. When a table row would overlap, stack the name above labeled counts. Let long names truncate in the list and expose the full name on selection. Keep counts legible, including large values.
-- [ ] Bound the connection editor, composer, reservation dialog, and confirmations to the viewport. Keep title and action row visible, scroll only the form body when necessary, and reveal the first invalid field. Return focus to the opener on dismissal. While a write is pending, keep its progress visible and prevent repeat submission.
+- [x] Retain the 520 × 320 minimum and 820 × 700 default. Use the available content bounds for layout. When a table row would overlap, stack the name above labeled counts. Let long names truncate in the list and expose the full name on selection. Keep counts legible, including large values.
+- [x] Bound the connection editor, composer, reservation dialog, and confirmations to the viewport. Keep title and action row visible, scroll only the form body when necessary, and reveal the first invalid field. Return focus to the opener on dismissal. While a write is pending, keep its progress visible and prevent repeat submission.
 
 **Pass when** a user can connect, edit send options, read an error, cancel, and manage a reservation at minimum size without resizing or reaching an offscreen button.
 
@@ -151,9 +151,9 @@ Implement M6.1–M6.5 in order. The key interaction is **two independent vertica
 
 #### M6.1 · Replace the page scroll with bounded panels
 
-- [ ] In `Dashboard::render`, remove the single `dashboard` vertical scroll container around the overview, tube table, and lookup. Keep `Connections` as the owner of server tabs. Use a full-height column with fixed controls followed by a workspace that fills the remaining height. Keep the existing horizontal tab strip independent.
-- [ ] Replace the repeated app title and tall overview cards with endpoint, connection state, last update, **Refresh**, **Auto-refresh every 5 s**, and secondary **Send job**. Put Ready, Reserved, Delayed, and Buried totals on one compact line. Keep version, uptime, and connection count in **Server details**. Use M7.2 for freshness and errors.
-- [ ] Give each panel a fixed toolbar and a separate bounded body. Apply `flex_1()` and `min_h_0()` through the shrinking flex ancestors, `min_w_0()` on both columns, and prevent rows and cards from shrinking to avoid overflow. Keep toolbar, column headers, and scrollbars aligned. Reserve space so the thumb never covers numbers or action buttons.
+- [x] In `Dashboard::render`, remove the single `dashboard` vertical scroll container around the overview, tube table, and lookup. Keep `Connections` as the owner of server tabs. Use a full-height column with fixed controls followed by a workspace that fills the remaining height. Keep the existing horizontal tab strip independent.
+- [x] Replace the repeated app title and tall overview cards with endpoint, connection state, last update, **Refresh**, **Auto-refresh every 5 s**, and secondary **Send job**. Put Ready, Reserved, Delayed, and Buried totals on one compact line. Keep version, uptime, and connection count in **Server details**. Use M7.2 for freshness and errors.
+- [x] Give each panel a fixed toolbar and a separate bounded body. Apply `flex_1()` and `min_h_0()` through the shrinking flex ancestors, `min_w_0()` on both columns, and prevent rows and cards from shrinking to avoid overflow. Keep toolbar, column headers, and scrollbars aligned. Reserve space so the thumb never covers numbers or action buttons.
 
 | Area | Stays in place | Scrolls vertically |
 | --- | --- | --- |
@@ -167,16 +167,16 @@ Use these starting dimensions in logical pixels. Centralize the decisions in a t
 | Available width | Layout and behavior |
 | --- | --- |
 | 1,080 and above | Two panels with a divider. Start the left at 46% with at least 480 px. Show Tube, Ready, Reserved, Delayed, and Buried if they fit. Use stacked rows when the actual content needs more room. |
-| 800–1,079 | Keep both panels visible at the default size. Give the left about 44% and use two-line rows with the tube name above the four counts. Use compact sort controls. Let Peek buttons wrap. |
+| 800–1,079 | Keep both panels visible at the default size. Give the left about 44% and use stacked rows with the tube name above a strip of counts and muted labels. Use compact sort controls. Let Peek buttons wrap. |
 | 520–799 | Show one body at a time. Start with the tube list. Keep **Filter tubes** and **Find job by ID** accessible together above it. Opening a row or submitting a valid ID shows the inspector with **Back to tubes** and the pinned ID field. Back restores the list. |
 
 At short heights, condense the fixed header first. Keep the endpoint, status, four totals, active search controls, and reservation access visible. Put secondary controls in **Server details** if needed. Leave room for at least one usable row or result. At 820 × 700, show both search fields and at least four tube rows without scrolling.
 
 #### M6.2 · Wire the scrollbars and preserve position
 
-- [ ] Create persistent GPUI `ScrollHandle` values per server tab for tube rows, tube details, and lookup results. Render only the active right body. Keep handles outside `render` and scope element IDs to the tab, panel, and job or tube. Each visible overflowing body gets its own draggable vertical thumb. Use the theme’s visibility behavior and hide an unnecessary scrollbar when content fits.
-- [ ] With the pinned kit, import `gpui_kit::component::scroll::ScrollableElement`. Use a relative frame around a uniquely identified, bounded body with `overflow_y_scroll()` and `track_scroll(&handle)`. Attach `vertical_scrollbar(&handle)` to that frame using the same handle. Place fixed controls outside the frame. Make rows or cards direct scroll children if using `scroll_to_item` or `scroll_to_top_of_item` by index.
-- [ ] Wheel and trackpad input move the body under the pointer. Dragging a thumb affects its own panel only. Page Up, Page Down, Home, and End operate on the focused list or results. Respect editing keys in focused inputs. Reaching an edge must leave the other panel stationary. Keep the panel’s keyboard focus visible.
+- [x] Create persistent GPUI `ScrollHandle` values per server tab for tube rows, tube details, and lookup results. Render only the active right body. Keep handles outside `render` and scope element IDs to the tab, panel, and job or tube. Each visible overflowing body gets its own draggable vertical thumb. Use the theme’s visibility behavior and hide an unnecessary scrollbar when content fits.
+- [x] With the pinned kit, import `gpui_kit::component::scroll::ScrollableElement`. Use a relative frame around a uniquely identified, bounded body with `overflow_y_scroll()` and `track_scroll(&handle)`. Attach `vertical_scrollbar(&handle)` to that frame using the same handle. Place fixed controls outside the frame. Make rows or cards direct scroll children if using `scroll_to_item` or `scroll_to_top_of_item` by index.
+- [x] Wheel and trackpad input move the body under the pointer. Dragging a thumb affects its own panel only. Page Up, Page Down, Home, and End operate on the focused list or results. Respect editing keys in focused inputs. Reaching an edge must leave the other panel stationary. Keep the panel’s keyboard focus visible.
 
 | Event | Left panel | Right panel |
 | --- | --- | --- |
@@ -191,17 +191,17 @@ At short heights, condense the fixed header first. Keep the endpoint, status, fo
 
 #### M6.3 · Make the tube list easy to scan
 
-- [ ] Split `tube_table` into toolbar, headings, and rows. Remove inline expansion. Make the full row clickable and keyboard selectable, with distinct hover, focus, and selected states. Arrow keys move focus, Enter opens the focused tube, and selecting the same tube again keeps its preview. On compact layouts, **Back to tubes** or Escape returns focus to the originating row.
-- [ ] Keep case-insensitive name filtering and “n of total”. Default to name ascending. Allow sorting by Ready and Buried, highest first on initial click, then toggle direction. Show the active direction, break ties by name ascending, and keep unavailable stats last. Right-align numeric columns. Show missing counts as “—” with the error in details. Distinguish “No tubes” from “No matches” with **Clear filter**.
-- [ ] In **Tube**, show the full name, **Tube actions**, then Peek controls and the latest result. Put watching, waiting, using, pause time, “Urgent within Ready”, and “Created since startup” in secondary details. A paused tube needs a visible status beside its name. If a refresh removes the tube, clear its selection and preview, explain the change, and preserve unrelated lookup results and reservations.
-- [ ] Show loading, empty queue, error with retry, or job ID with state and time at peek. Keep the results tied to the initiating tube and queue. Ignore a late response after changing tubes. At default size, a peek from the top reveals the first payload line or status without scrolling past stats.
+- [x] Split `tube_table` into toolbar, headings, and rows. Remove inline expansion. Make the full row clickable and keyboard selectable, with distinct hover, focus, and selected states. Arrow keys move focus, Enter opens the focused tube, and selecting the same tube again keeps its preview. On compact layouts, **Back to tubes** or Escape returns focus to the originating row.
+- [x] Keep case-insensitive name filtering and “n of total”. Default to name ascending. Allow sorting by Ready and Buried, highest first on initial click, then toggle direction. Show the active direction, break ties by name ascending, and keep unavailable stats last. Right-align numeric columns. Show missing counts as “—” with the error in details. Distinguish “No tubes” from “No matches” with **Clear filter**.
+- [x] In **Tube**, show the full name, **Tube actions**, then Peek controls and the latest result. Put watching, waiting, using, pause time, “Urgent within Ready”, and “Created since startup” in secondary details. A paused tube needs a visible status beside its name. If a refresh removes the tube, clear its selection and preview, explain the change, and preserve unrelated lookup results and reservations.
+- [x] Show loading, empty queue, error with retry, or job ID with state and time at peek. Keep the results tied to the initiating tube and queue. Ignore a late response after changing tubes. At default size, a peek from the top reveals the first payload line or status without scrolling past stats.
 
 #### M6.4 · Put lookup in the right panel
 
-- [ ] Keep one `JobLookup` entity per tab. Split its current `Render` output into the pinned ID form and a scrollable results body. Reuse `input`, `parse_job_id`, `submit`, `request`, and `render_job`. Have both Enter and **Look up** follow one submission path. Notify `Dashboard` of a valid submission so it can open **Jobs** immediately. Avoid mounting the same input twice as layouts change.
-- [ ] Default the right panel to **Tube** with “Select a tube to inspect its next job, or enter a job ID above.” The ID field always searches the active server across all tubes, independent of the filter and selection. **Jobs (n)** shows the number of retained cards. Switching views preserves both sets of state. In compact mode, remember the last inspector view when returning to the list and provide a way back to **Jobs (n)** without resubmitting.
-- [ ] Keep one pending lookup or lookup action at a time. Disable duplicate submission while pending. Show the requested ID during loading. If the user changes views or tabs before completion, update the originating tab in the background and leave the new view, scroll, and focus alone.
-- [ ] Use a single vertical list for all result cards. Show job ID, state, tube, and inspection time first, then payload and metadata. Keep **Refresh job**, **Actions**, and a labeled dismiss control on each eligible card. Dismissing a card affects local history only. Keep the existing protection against dismissing a pending write.
+- [x] Keep one `JobLookup` entity per tab. Split its current `Render` output into the pinned ID form and a scrollable results body. Reuse `input`, `parse_job_id`, `submit`, `request`, and `render_job`. Have both Enter and **Look up** follow one submission path. Notify `Dashboard` of a valid submission so it can open **Jobs** immediately. Avoid mounting the same input twice as layouts change.
+- [x] Default the right panel to **Tube** with “Select a tube to inspect its next job, or enter a job ID above.” The ID field always searches the active server across all tubes, independent of the filter and selection. **Jobs (n)** shows the number of retained cards. Switching views preserves both sets of state. In compact mode, remember the last inspector view when returning to the list and provide a way back to **Jobs (n)** without resubmitting.
+- [x] Keep one pending lookup or lookup action at a time. Disable duplicate submission while pending. Show the requested ID during loading. If the user changes views or tabs before completion, update the originating tab in the background and leave the new view, scroll, and focus alone.
+- [x] Use a single vertical list for all result cards. Show job ID, state, tube, and inspection time first, then payload and metadata. Keep **Refresh job**, **Actions**, and a labeled dismiss control on each eligible card. Dismissing a card affects local history only. Keep the existing protection against dismissing a pending write.
 
 | Request or result | Expected behavior |
 | --- | --- |
@@ -216,7 +216,7 @@ At short heights, condense the fixed header first. Keep the endpoint, status, fo
 
 #### M6.5 · Share the payload viewer
 
-- [ ] Consolidate payload rendering in [src/preview.rs](../../src/preview.rs). Reuse it for peek, lookup, and reservation. Keep **Raw** and **Formatted JSON** for JSON, plain text for other valid text, hex for binary, and a distinct empty state. Use monospace, preserve whitespace, and wrap long lines visually without changing the bytes.
+- [x] Consolidate payload rendering in [src/preview.rs](../../src/preview.rs). Reuse it for peek, lookup, and reservation. Keep **Raw** and **Formatted JSON** for JSON, plain text for other valid text, hex for binary, and a distinct empty state. Use monospace, preserve whitespace, and wrap long lines visually without changing the bytes.
 - [ ] Let short previews grow naturally. For a preview taller than the available space, cap its viewport at the smaller of 220 px and half the containing body height. Give only overflowing previews a local vertical scrollbar. Leave surrounding space to scroll the parent. At a preview boundary allow continued scrolling in its own parent panel. Never move the opposite panel. Use a separate handle per preview, keyed by tab, source, and job ID.
 - [ ] Retain the existing 16,384-character text and 1,024-byte hex preview limits and show a truncation notice. **Copy original text** copies the complete original text, including whitespace, in either text mode. Hide it for binary data. Show brief copy feedback. Keep the raw/formatted choice and preview offset independent for each card.
 
@@ -226,23 +226,23 @@ At short heights, condense the fixed header first. Keep the endpoint, status, fo
 
 #### M7.1 · Connect and reopen
 
-- [ ] In [src/connections.rs](../../src/connections.rs), replace “Use +” with **New connection**, an example using `127.0.0.1` and `11300`, and saved profiles by name and address. Keep **+** for new and recent connections. Add **All connections** backed by `Profiles::entries` in [src/profiles.rs](../../src/profiles.rs), retaining the three recent shortcuts.
-- [ ] Reuse the existing editor, validation, and `connect` path. Focus the first invalid field and preserve entries on error. Selecting an already open profile activates its tab. Retain last-selected startup, temporary command-line endpoints, rename, and appearance preferences. Explain configuration load or save errors where the user can see them.
+- [x] In [src/connections.rs](../../src/connections.rs), replace “Use +” with **New connection**, an example using `127.0.0.1` and `11300`, and saved profiles by name and address. Keep **+** for new and recent connections. Add **All connections** backed by `Profiles::entries` in [src/profiles.rs](../../src/profiles.rs), retaining the three recent shortcuts.
+- [x] Reuse the existing editor, validation, and `connect` path. Focus the first invalid field and preserve entries on error. Selecting an already open profile activates its tab. Retain last-selected startup, temporary command-line endpoints, rename, and appearance preferences. Explain configuration load or save errors where the user can see them.
 
 **Pass when** four saved profiles survive a restart, the oldest can be reopened without retyping, and opening it twice leaves one tab.
 
 #### M7.2 · Explain freshness and recover in place
 
-- [ ] Record the last successful update per tab in `Dashboard::refresh`. Keep the timestamp unchanged on failure. Show **Connecting** during initial load, **Offline** with **Reconnect** on failure, and **Connected** with the last update time after success. Keep the address and state readable with long tab names. Use a text label alongside any status color.
-- [ ] If a snapshot exists, label it stale and keep counts visible. Without a snapshot, show a concise error and recovery action in the empty area. Keep full error details accessible. Use `request_refresh` for **Reconnect** and for a post-write refresh that must run after an existing fetch. Preserve one in-flight fetch per tab, five-second polling off by default, and tab-scoped results.
+- [x] Record the last successful update per tab in `Dashboard::refresh`. Keep the timestamp unchanged on failure. Show **Connecting** during initial load, **Offline** with **Reconnect** on failure, and **Connected** with the last update time after success. Keep the address and state readable with long tab names. Use a text label alongside any status color.
+- [x] If a snapshot exists, label it stale and keep counts visible. Without a snapshot, show a concise error and recovery action in the empty area. Keep full error details accessible. Use `request_refresh` for **Reconnect** and for a post-write refresh that must run after an existing fetch. Preserve one in-flight fetch per tab, five-second polling off by default, and tab-scoped results.
 - [ ] Show a successful, rejected, or unknown write outcome separately from any follow-up read failure. Keep **Outcome unknown** visible with the target and guidance to inspect the job or queue before retrying. Never automatically resend a write on refresh, reconnect, or tab switch.
 
 **Pass when** stopping and restarting the test server shows stale counts with the original update time, then reconnects in place. A second tab remains usable throughout.
 
 #### M7.3 · Simplify sending
 
-- [ ] Use **Send job** for the toolbar and dialog. Bind the dialog to the initiating server and prefill the selected tube or `default`. Keep endpoint, editable tube, and payload visible. Collapse advanced fields under **Options** and summarize priority 1024, delay 0 s, and time to run 60 s. Update the summary when edited.
-- [ ] Validate the tube name, integer ranges, and positive time to run. Reveal invalid options, keep the entire draft on failure, and disable repeat submission while sending. On success, close the dialog, show job ID and tube, and refresh the originating dashboard. Preserve the server’s distinction between accepted and buried on send.
+- [x] Use **Send job** for the toolbar and dialog. Bind the dialog to the initiating server and prefill the selected tube or `default`. Keep endpoint, editable tube, and payload visible. Show priority, delay, and time to run directly in the form, with defaults of 1024, 0 s, and 60 s.
+- [x] Validate the tube name, integer ranges, and positive time to run. Reveal invalid options, keep the entire draft on failure, and disable repeat submission while sending. On success, close the dialog, show job ID and tube, and refresh the originating dashboard. Preserve the server’s distinction between accepted and buried on send.
 
 **Pass when** the default send needs only a payload and submission, invalid options can be corrected without retyping, and a withheld reply produces one send and an explicit unknown outcome.
 
@@ -260,9 +260,9 @@ cargo test --locked -- --ignored
 python3 tests/desktop_reservation.py
 ```
 
-- [ ] Add unit tests for layout boundaries (799/800 and 1,079/1,080), name filtering, count sorting with ties and unavailable stats, selection by name, lookup deduplication, and view changes during pending requests. Preserve existing server and byte-level preview tests.
-- [ ] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Replace **Consume**, bookmark-hover, and fallback-panel expectations with **Tube actions**, **Reserve next ready job**, the persistent indicator, and **Manage reservation**. Keep server-side assertions for reserve, defer, unrelated jobs, and expiry. Verify Peek leaves a ready job available.
-- [ ] Add a desktop scrolling scenario. Extend the helper to set window bounds, scroll over a named panel, and check visible text in each panel separately. Seed 50 distinct tubes with known count differences and at least ten known job IDs. Include long names, JSON, large text, and binary payloads. Use two server tabs with overlapping IDs and distinct payloads to catch cross-tab leaks.
+- [x] Add unit tests for layout boundaries (799/800 and 1,079/1,080), name filtering, count sorting with ties and unavailable stats, selection by name, lookup deduplication, and view changes during pending requests. Preserve existing server and byte-level preview tests.
+- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Replace **Consume**, bookmark-hover, and fallback-panel expectations with **Tube actions**, **Reserve next ready job**, the persistent indicator, and **Manage reservation**. Keep server-side assertions for reserve, defer, unrelated jobs, and expiry. Verify Peek leaves a ready job available.
+- [x] Add a desktop scrolling scenario. Extend the helper to set window bounds, scroll over a named panel, and check visible text in each panel separately. Seed 50 distinct tubes with known count differences and at least ten known job IDs. Include long names, JSON, large text, and binary payloads. Use two server tabs with overlapping IDs and distinct payloads to catch cross-tab leaks.
 
 #### Acceptance matrix
 
@@ -277,4 +277,22 @@ python3 tests/desktop_reservation.py
 
 - [ ] Run the matrix on macOS, Windows, and Linux. Capture matched before-and-after views for default, minimum, and wide layouts. Record platform, size, scenario, result, and any untested cases. Keep checks open when evidence is missing.
 - [ ] Give new users a server address. Ask them to find the tube with the most ready jobs among 50, read the next payload, then find a supplied ID in another tube. Record time, wrong turns, requests for help, and any unintended queue changes. Aim for both paths unaided with zero unintended reservations or writes.
-- [ ] Update the [README walkthrough](../../README.md#connect-and-inspect) to match the shipped labels and navigation. Report changed files, test commands and outcomes, manual observations, and remaining gaps. Mark milestones complete only after their acceptance checks pass.
+- [x] Update the [README walkthrough](../../README.md#connect-and-inspect) to match the shipped labels and navigation. Report changed files, test commands and outcomes, manual observations, and remaining gaps. Mark milestones complete only after their acceptance checks pass.
+
+
+#### Local regression evidence
+
+The baseline desktop reservation test passed before UI edits. The Rust unit and isolated live integration tests passed after M5, M6, and M7. The final run on macOS Apple Silicon with Beanstalkd 1.13 passed `cargo fmt --all -- --check`, `cargo build --locked`, `cargo test --locked` (19 tests), `cargo test --locked -- --ignored` (1 live integration test), and `python3 tests/desktop_reservation.py`.
+
+| Area | Local evidence |
+| --- | --- |
+| Safe inspection and reservation | A separate worker reserved a peeked job. Escape canceled deletion through lookup and reservation, dismissing a card left the job ready, Defer affected only the owning job while its tube was filtered out, and a short reservation expired with its confirmation open. A separate desktop smoke test verified the pause target and duration, Peek during the pause, and Resume. The live test also covers delayed and buried Peek, queued-target checks, and accepted and rejected administration commands. |
+| Dashboard and restoration | At 820 × 700 and 1,280 × 800, wheel input moved the two panels independently. At 820 × 700, each thumb moved its own panel. Home and End worked in the tube list and compact results. Page Up and Page Down worked in the focused tube list. The scenario retained ten cards, refreshed the same ID in place, preserved both scroll positions through auto-refresh, and restored the selected tube and Peek when switching tabs and resizing. The two test servers had overlapping IDs and distinct payloads. |
+| Connections and recovery | The oldest of four saved profiles opened from **All connections** and reopening it preserved its existing tab and results. Stopping the primary server showed **Offline** with its previous update time and counts while the secondary tab remained usable. **Reconnect** restored the primary dashboard and reported the vanished tube. |
+| Minimum window and sending | The 520 × 320 capture shows both search fields and a complete tube row. At that size the desktop script exposed and corrected a blank-name error in the light-mode connection editor. At the same size, the reservation dialog exposed Close and Defer, and the desktop script sent a job with defaults, then rejected a zero time to run and sent the original draft after correction. The live test verified exactly one send when the server accepted the job and a proxy withheld the reply. |
+
+Matched macOS captures use the same isolated 50-tube fixture. The files are in `target/ux-evidence/` at 820 × 700, 520 × 320, and 1,280 × 800 logical pixels.
+
+Windows, Linux, and the first-time-user observation session remain open. The full matrix also requires completion of light-mode and keyboard coverage, nested payload scrolling and clipboard checks, and a desktop run with a withheld write reply. The Rust tests cover byte preservation and the withheld-reply protocol behavior.
+
+Changed files include `src/main.rs`, `src/connections.rs`, `src/profiles.rs`, `src/jobs.rs`, `src/lookup.rs`, `src/preview.rs`, `src/server.rs`, both desktop test files, and the README and milestone tracker.

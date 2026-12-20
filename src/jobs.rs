@@ -8,7 +8,9 @@ use gpui_kit::{
         dialog::DialogId,
         input::{Input, InputState, Textarea, TextareaState},
         notification::Notification,
+        scroll::ScrollableElement,
     },
+    prelude::FluentBuilder,
     *,
 };
 
@@ -18,33 +20,152 @@ use crate::{
 };
 
 pub struct JobsChanged;
-type ChangeCallback = Box<dyn Fn(&mut App)>;
+type SendCallback = Box<dyn Fn(&mut App, bool, String)>;
+
+pub fn confirm(
+    window: &mut Window,
+    cx: &mut App,
+    title: &'static str,
+    message: String,
+    danger: bool,
+    valid: impl Fn(&App) -> bool + 'static,
+    apply: impl Fn(&mut App) + 'static,
+) {
+    let apply = std::rc::Rc::new(apply);
+    let valid = std::rc::Rc::new(valid);
+    let cancel_focus = cx.focus_handle();
+    let initial_focus = cancel_focus.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let apply = apply.clone();
+        let enabled = valid(cx);
+        let valid = valid.clone();
+        dialog
+            .title(title)
+            .width((window.viewport_size().width - px(24.)).min(px(480.)))
+            .centered()
+            .close_button(false)
+            .overlay_closable(false)
+            .child(
+                div()
+                    .id("confirmation-body")
+                    .max_h(window.viewport_size().height - px(155.))
+                    .overflow_y_scroll()
+                    .child(message.clone()),
+            )
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .on_key_down(|event, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            window.close_dialog(cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(
+                        button("cancel-confirmation")
+                            .label("Cancel")
+                            .track_focus(&cancel_focus)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        button("apply-confirmation")
+                            .label(title)
+                            .disabled(!enabled)
+                            .when(danger, |button| button.danger())
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                if valid(cx) {
+                                    apply(cx);
+                                }
+                            }),
+                    ),
+            )
+    });
+    window.on_next_frame(move |window, cx| initial_focus.focus(window, cx));
+}
+
+pub fn confirm_delete(
+    window: &mut Window,
+    cx: &mut App,
+    address: &str,
+    tube: &str,
+    id: u64,
+    valid: impl Fn(&App) -> bool + 'static,
+    apply: impl Fn(&mut App) + 'static,
+) {
+    confirm(
+        window,
+        cx,
+        "Delete job",
+        format!("Delete job #{id} from {tube} on {address}? Deletion is permanent."),
+        true,
+        valid,
+        apply,
+    );
+}
+
+pub fn manage_reservation(worker: &Entity<Worker>, window: &mut Window, cx: &mut App) {
+    let worker = worker.downgrade();
+    window.open_dialog(cx, move |dialog, window, _| {
+        dialog
+            .title("Manage reservation")
+            .centered()
+            .width((window.viewport_size().width - px(24.)).min(px(560.)))
+            .close_button(false)
+            .overlay_closable(false)
+            .child(
+                div()
+                    .id("reservation-body")
+                    .max_h(window.viewport_size().height - px(155.))
+                    .overflow_y_scroll()
+                    .children(worker.upgrade()),
+            )
+            .footer(
+                div().flex().justify_end().child(
+                    button("close-reservation")
+                        .label("Close")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
+    });
+}
 
 pub fn open_composer(
     address: String,
     tube: String,
     window: &mut Window,
     cx: &mut App,
-    on_change: impl Fn(&mut App) + 'static,
+    on_change: impl Fn(&mut App, bool, String) + 'static,
 ) {
     let composer = cx.new(|cx| Composer {
         address,
         tube: field(&tube, window, cx),
-        payload: cx.new(|cx| TextareaState::new(window, cx).rows(8)),
+        payload: cx.new(|cx| {
+            let rows = if window.viewport_size().height < px(440.) {
+                2
+            } else {
+                4
+            };
+            TextareaState::new(window, cx).rows(rows)
+        }),
         priority: field("1024", window, cx),
         delay: field("0", window, cx),
         ttr: field("60", window, cx),
         error: None,
+        scroll: ScrollHandle::new(),
         dialog_id: None,
         busy: false,
         task: None,
         on_change: Box::new(on_change),
     });
     let view = composer.clone();
-    let id = window.open_dialog(cx, move |dialog, _, _| {
+    let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
-            .title("Send Message")
-            .width(px(480.))
+            .title("Send job")
+            .centered()
+            .width((window.viewport_size().width - px(24.)).min(px(480.)))
             .close_button(false)
             .keyboard(false)
             .overlay_closable(false)
@@ -68,7 +189,8 @@ struct Composer {
     dialog_id: Option<DialogId>,
     busy: bool,
     task: Option<Task<()>>,
-    on_change: ChangeCallback,
+    on_change: SendCallback,
+    scroll: ScrollHandle,
 }
 
 impl Composer {
@@ -76,20 +198,42 @@ impl Composer {
         if self.busy {
             return;
         }
-        let read = |field: &Entity<InputState>| field.read(cx).value().trim().parse::<u32>();
-        let (Ok(priority), Ok(delay), Ok(time_to_run @ 1..)) =
-            (read(&self.priority), read(&self.delay), read(&self.ttr))
-        else {
-            self.error = Some("Enter whole numbers for priority and delay, and at least 1 second for time to run.".into());
-            cx.notify();
+        let tube = self.tube.read(cx).value().trim().to_string();
+        if !server::valid_tube_name(&tube) {
+            self.invalid(
+                "Enter a valid tube name (1–200 protocol characters).",
+                self.tube.clone(),
+                1,
+                window,
+                cx,
+            );
+            return;
+        }
+        let [priority, delay, ttr] = [&self.priority, &self.delay, &self.ttr]
+            .map(|field| field.read(cx).value().trim().parse::<u32>().ok());
+        let (Some(priority), Some(delay), Some(time_to_run @ 1..)) = (priority, delay, ttr) else {
+            let (field, message) = if priority.is_none() {
+                (&self.priority, "Enter a priority from 0 to 4,294,967,295.")
+            } else if delay.is_none() {
+                (
+                    &self.delay,
+                    "Enter a delay from 0 to 4,294,967,295 seconds.",
+                )
+            } else {
+                (
+                    &self.ttr,
+                    "Enter a time to run from 1 to 4,294,967,295 seconds.",
+                )
+            };
+            self.invalid(message, field.clone(), 3, window, cx);
             return;
         };
-        let tube = self.tube.read(cx).value().trim().to_string();
         let payload = self.payload.read(cx).value().to_string();
         let address = self.address.clone();
         self.busy = true;
         self.error = None;
         cx.notify();
+        let target = format!("{tube} on {address}");
         let work = cx.background_spawn(async move {
             server::send(
                 &address,
@@ -106,7 +250,7 @@ impl Composer {
             let result = work.await;
             let _ = composer.update_in(cx, |composer, window, cx| match result {
                 Ok(message) => {
-                    (composer.on_change)(cx);
+                    (composer.on_change)(cx, true, message.clone());
                     if let Some(id) = composer.dialog_id {
                         window.close_dialog_by_id(id, cx);
                     }
@@ -114,40 +258,66 @@ impl Composer {
                 }
                 Err(error) => {
                     composer.busy = false;
-                    composer.error = Some(error);
+                    let status = format!("{error} Target: {target}.");
+                    (composer.on_change)(cx, false, status.clone());
+                    composer.error = Some(status);
+                    composer.scroll.scroll_to_bottom();
                     cx.notify();
                 }
             });
         }));
     }
+    fn invalid(
+        &mut self,
+        message: &str,
+        field: Entity<InputState>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = Some(message.to_owned());
+        self.scroll.scroll_to_item(index);
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let error_color = cx.theme().danger;
-        div()
+        let form = div()
+            .id("composer-body")
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
+            .pr_3()
+            .max_h(
+                window.viewport_size().height - px(if self.error.is_some() { 200. } else { 155. }),
+            )
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_sm()
                     .text_color(muted)
                     .child(self.address.clone()),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .child("Tube")
                     .child(Input::new(&self.tube).disabled(self.busy)),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .child("Payload")
                     .child(Textarea::new(&self.payload).disabled(self.busy)),
             )
             .child(
-                div().flex().gap_3().children(
+                div().flex().flex_shrink_0().gap_2().children(
                     [
                         ("Priority", &self.priority),
                         ("Delay (s)", &self.delay),
@@ -162,12 +332,26 @@ impl Render for Composer {
                             .child(Input::new(field).disabled(self.busy))
                     }),
                 ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .vertical_scrollbar(&self.scroll)
+                    .child(form),
             )
-            .children(
-                self.error
-                    .as_ref()
-                    .map(|error| div().text_sm().text_color(error_color).child(error.clone())),
-            )
+            .children(self.error.as_ref().map(|error| {
+                div()
+                    .id("send-error")
+                    .max_h(px(42.))
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .text_color(error_color)
+                    .child(error.clone())
+            }))
             .child(
                 div()
                     .flex()
@@ -182,7 +366,7 @@ impl Render for Composer {
                     .child(
                         button("send-job")
                             .primary()
-                            .label(if self.busy { "Sending…" } else { "Send" })
+                            .label(if self.busy { "Sending…" } else { "Send job" })
                             .disabled(self.busy)
                             .on_click(
                                 cx.listener(|composer, _, window, cx| composer.send(window, cx)),
@@ -203,6 +387,12 @@ enum ReservationAction {
     Delete,
 }
 
+pub struct ReservationSummary<'a> {
+    pub id: u64,
+    pub tube: &'a str,
+    pub seconds: u64,
+}
+
 pub struct Worker {
     address: String,
     tube: Option<String>,
@@ -212,6 +402,7 @@ pub struct Worker {
     status: Option<String>,
     task: Option<Task<()>>,
     expiry_task: Option<Task<()>>,
+    viewer: preview::Viewer,
 }
 
 impl EventEmitter<JobsChanged> for Worker {}
@@ -227,6 +418,7 @@ impl Worker {
             status: None,
             task: None,
             expiry_task: None,
+            viewer: preview::Viewer::default(),
         }
     }
 
@@ -240,14 +432,33 @@ impl Worker {
         }
     }
 
-    pub fn tube(&self) -> Option<&str> {
-        self.tube.as_deref()
+    pub fn status(&self) -> Option<String> {
+        if self.busy {
+            Some(self.tube.as_ref().map_or_else(
+                || "Working…".into(),
+                |tube| format!("Reserving the next ready job in {tube}…"),
+            ))
+        } else {
+            self.status.clone()
+        }
     }
 
     pub fn reserved_job_id(&self) -> Option<u64> {
         self.reservation
             .as_ref()
             .map(|reservation| reservation.job.id)
+    }
+
+    pub fn summary(&self) -> Option<ReservationSummary<'_>> {
+        let reservation = self.reservation.as_ref()?;
+        let remaining = reservation
+            .expires_at
+            .saturating_duration_since(Instant::now());
+        Some(ReservationSummary {
+            id: reservation.job.id,
+            tube: &reservation.tube,
+            seconds: remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
+        })
     }
 
     pub fn can_consume(&self) -> bool {
@@ -260,56 +471,55 @@ impl Worker {
         }
         self.tube = Some(tube.clone());
         let address = self.address.clone();
+        let target = format!("{tube} on {address}");
         self.start(cx, move || {
             server::consume(&address, tube)
                 .map(|result| WorkerResult::Consumed(result.map(Box::new)))
+                .map_err(|error| format!("{error} Reservation target: {target}."))
         });
     }
 
     fn confirm_delete(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reservation) = self.reservation.as_ref() else {
+            return;
+        };
+        let deadline = reservation.expires_at;
         let worker = cx.weak_entity();
-        let cancel_focus = cx.focus_handle();
-        let delete_focus = cx.focus_handle();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let worker = worker.clone();
-            dialog
-                .title(format!("Permanently delete job #{id}?"))
-                .close_button(false)
-                .overlay_closable(false)
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            button("cancel-delete")
-                                .label("Cancel")
-                                .track_focus(&cancel_focus)
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            button("confirm-reserved-delete")
-                                .danger()
-                                .label("Delete Job")
-                                .track_focus(&delete_focus)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let _ = worker.update(cx, |worker, cx| {
-                                        if worker
-                                            .reservation
-                                            .as_ref()
-                                            .is_some_and(|reservation| reservation.job.id == id)
-                                        {
-                                            worker.finish(ReservationAction::Delete, cx);
-                                        }
-                                    });
-                                }),
-                        ),
-                )
-        });
+        let target = worker.clone();
+        confirm_delete(
+            window,
+            cx,
+            &self.address,
+            &reservation.tube,
+            id,
+            move |cx| {
+                target.upgrade().is_some_and(|worker| {
+                    let worker = worker.read(cx);
+                    !worker.busy
+                        && worker.reservation.as_ref().is_some_and(|reservation| {
+                            reservation.job.id == id
+                                && reservation.expires_at == deadline
+                                && deadline > Instant::now()
+                        })
+                })
+            },
+            move |cx| {
+                let _ = worker.update(cx, |worker, cx| {
+                    worker.finish(ReservationAction::Delete, cx)
+                });
+            },
+        );
     }
 
     fn finish(&mut self, action: ReservationAction, cx: &mut Context<Self>) {
+        if self.busy
+            || self
+                .reservation
+                .as_ref()
+                .is_none_or(|reservation| reservation.expires_at <= Instant::now())
+        {
+            return;
+        }
         let delay = if matches!(action, ReservationAction::Defer) {
             let Ok(delay @ 1..) = self.delay.read(cx).value().trim().parse::<u32>() else {
                 self.status = Some("Enter a delay of at least 1 second.".into());
@@ -324,6 +534,10 @@ impl Worker {
             return;
         };
         self.expiry_task = None;
+        let target = format!(
+            "job #{} in {} on {}",
+            reservation.job.id, reservation.tube, self.address
+        );
         self.start(cx, move || {
             match action {
                 ReservationAction::Defer => reservation.defer(delay),
@@ -331,18 +545,28 @@ impl Worker {
                 ReservationAction::Delete => reservation.cancel(),
             }
             .map(WorkerResult::Message)
+            .map_err(|error| format!("{error} Target: {target}."))
         });
     }
 
     fn hold_reservation(&mut self, reservation: Box<Reservation>, cx: &mut Context<Self>) {
         let id = reservation.job.id;
-        let remaining = reservation
-            .expires_at
-            .saturating_duration_since(Instant::now());
+        let deadline = reservation.expires_at;
         self.reservation = Some(reservation);
-        let timer = cx.background_executor().timer(remaining);
+        self.viewer = preview::Viewer::default();
         self.expiry_task = Some(cx.spawn(async move |worker, cx| {
-            timer.await;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(remaining.min(std::time::Duration::from_secs(1)))
+                    .await;
+                if worker.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
             let _ = worker.update(cx, |worker, cx| {
                 worker.reservation = None;
                 worker.status = Some(format!("Reservation for job #{id} expired."));
@@ -365,6 +589,7 @@ impl Worker {
             let result = work.await;
             let _ = worker.update(cx, |worker, cx| {
                 worker.busy = false;
+                worker.tube = None;
                 worker.status = match result {
                     Ok(WorkerResult::Consumed(Some(reservation))) => {
                         worker.hold_reservation(reservation, cx);
@@ -383,7 +608,7 @@ impl Worker {
 }
 
 impl Render for Worker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut card = div();
         if self.busy || self.status.is_some() || self.reservation.is_some() {
             card = card
@@ -398,11 +623,7 @@ impl Render for Worker {
         if let Some(reservation) = &self.reservation {
             let id = reservation.job.id;
             card = card
-                .child(
-                    div()
-                        .font_semibold()
-                        .child(format!("Reserved message #{id}")),
-                )
+                .child(div().font_semibold().child(format!("Reserved job #{id}")))
                 .child(div().text_sm().child(format!(
                     "Tube: {} · Reservation expires at the job’s time-to-run limit",
                     reservation.tube
@@ -432,15 +653,16 @@ impl Render for Worker {
                                     worker.finish(ReservationAction::Bury, cx);
                                 })),
                         )
-                        .child(button("delete-reserved").label("Delete Job").on_click(
+                        .child(button("delete-reserved").label("Delete job").on_click(
                             cx.listener(move |worker, _, window, cx| {
                                 worker.confirm_delete(id, window, cx);
                             }),
                         )),
                 )
-                .child(preview::payload_panel(
-                    "reserved-payload",
+                .child(self.viewer.render(
+                    ("reserved-payload", id),
                     &reservation.job.payload,
+                    ((window.viewport_size().height - px(155.)) / 2.).min(px(220.)),
                     cx,
                 ));
         }
