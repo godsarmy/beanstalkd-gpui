@@ -49,7 +49,7 @@ Ready 16     Reserved 0     Delayed 9     Buried 0                [Server detail
 [Filter tubes…       ]                    4 of 4 │ [Tube] [Jobs (3)]
 Tube          Ready ↓  Reserved  Delayed  Buried │
 ─────────────────────────────────────────────────┼───────────────────────────────────────────
-> webhooks         12         0        6       0 │ webhooks                     [Tube actions]
+> webhooks         12         0        6       0 │ webhooks                     [Reserve next] [Pause tube]
   billing           3         0        2       0 │ Inspect without reserving
   receipts          1         0        1       0 │ [Peek Ready] [Peek Delayed] [Peek Buried]
   default           0         0        0       0 │ Job #8 · Ready when peeked
@@ -124,7 +124,7 @@ Start here. Make these safeguards work in the current dashboard, then carry them
 #### M5.1 · Separate inspection from administration
 
 - [x] In [src/main.rs](../../src/main.rs), change `job_inspector` and `tube_details`. Put the tube name, **Inspect without reserving**, and the three Peek buttons above stats and administrative controls. Give **Peek Ready** the strongest emphasis. Keep **Peek Delayed** and **Peek Buried** visible. Selecting a tube only selects it.
-- [x] Move **Reserve next ready job** (currently **Consume**) and **Pause tube…** or **Resume tube** into **Tube actions**. Explain before reservation that the next ready job becomes temporarily unavailable to other workers and may differ from the preview. Show the target tube and duration before applying a pause. Keep Peek available on paused tubes.
+- [x] Move **Reserve next** (previously **Consume**) and **Pause tube** or **Resume tube** into the tube header. Explain in a confirmation before reservation that the next ready job becomes temporarily unavailable to other workers and may differ from the preview. Show the target tube and an editable duration in the pause dialog. Keep Peek available on paused tubes.
 - [x] In [src/jobs.rs](../../src/jobs.rs) and [src/lookup.rs](../../src/lookup.rs), use the same **Delete job** confirmation for both paths. Name the endpoint, tube, and job ID. State that deletion is permanent. Focus **Cancel** first. Escape cancels. Give only the final **Delete job** button danger styling. Check the original target is still valid before dispatch, especially if a reservation expired while the dialog was open.
 - [x] Preserve state-specific actions. A ready lookup result supports **Delay job**, a delayed or buried job supports **Make ready**, and queued jobs support deletion. Manage this app’s reservation through **Defer**, **Bury job**, and **Delete job** on its owning connection. Keep the existing restrictions on jobs reserved by other workers. Use “Deleted job” in success feedback.
 
@@ -193,7 +193,7 @@ At short heights, condense the fixed header first. Keep the endpoint, status, fo
 
 - [x] Split `tube_table` into toolbar, headings, and rows. Remove inline expansion. Make the full row clickable and keyboard selectable, with distinct hover, focus, and selected states. Arrow keys move focus, Enter opens the focused tube, and selecting the same tube again keeps its preview. On compact layouts, **Back to tubes** or Escape returns focus to the originating row.
 - [x] Keep case-insensitive name filtering and “n of total”. Default to name ascending. Allow sorting by Ready and Buried, highest first on initial click, then toggle direction. Show the active direction, break ties by name ascending, and keep unavailable stats last. Right-align numeric columns. Show missing counts as “—” with the error in details. Distinguish “No tubes” from “No matches” with **Clear filter**.
-- [x] In **Tube**, show the full name, **Tube actions**, then Peek controls and the latest result. Put watching, waiting, using, pause time, “Urgent within Ready”, and “Created since startup” in secondary details. A paused tube needs a visible status beside its name. If a refresh removes the tube, clear its selection and preview, explain the change, and preserve unrelated lookup results and reservations.
+- [x] In **Tube**, pin the tube name and direct reservation and pause controls above Peek controls and the latest result. Use **Stats** below **Inspections** for watching, waiting, using, urgent jobs and jobs created since startup. Show the remaining pause time reported by the server beside the name. If a refresh removes the tube, clear its selection and preview, explain the change, and preserve unrelated lookup results and reservations.
 - [x] Show loading, empty queue, error with retry, or job ID with state and time at peek. Keep the results tied to the initiating tube and queue. Ignore a late response after changing tubes. At default size, a peek from the top reveals the first payload line or status without scrolling past stats.
 
 #### M6.4 · Put lookup in the right panel
@@ -261,7 +261,7 @@ python3 tests/desktop_reservation.py
 ```
 
 - [x] Add unit tests for layout boundaries (799/800 and 1,079/1,080), name filtering, count sorting with ties and unavailable stats, selection by name, lookup deduplication, and view changes during pending requests. Preserve existing server and byte-level preview tests.
-- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Replace **Consume**, bookmark-hover, and fallback-panel expectations with **Tube actions**, **Reserve next ready job**, the persistent indicator, and **Manage reservation**. Keep server-side assertions for reserve, defer, unrelated jobs, and expiry. Verify Peek leaves a ready job available.
+- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Replace **Consume**, bookmark-hover, and fallback-panel expectations with **Reserve next**, its confirmation dialog, the persistent indicator, and **Manage reservation**. Keep server-side assertions for reserve, defer, unrelated jobs, and expiry. Verify Peek leaves a ready job available.
 - [x] Add a desktop scrolling scenario. Extend the helper to set window bounds, scroll over a named panel, and check visible text in each panel separately. Seed 50 distinct tubes with known count differences and at least ten known job IDs. Include long names, JSON, large text, and binary payloads. Use two server tabs with overlapping IDs and distinct payloads to catch cross-tab leaks.
 
 #### Acceptance matrix

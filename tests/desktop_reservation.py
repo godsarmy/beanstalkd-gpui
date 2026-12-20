@@ -112,15 +112,17 @@ def desktop(helper, app_pid):
 def exercise(helper, app_pid, port, *, expiry=False):
     ui, visible, click = desktop(helper, app_pid)
 
-    def reserve(tube):
-        click(tube)
-        click("Tube actions")
-        click("Reserve next ready job")
+    def reserve():
+        click("Reserve next")
+        eventually(lambda: visible("temporarily unavailable", "Cancel"), "Reservation confirmation did not open")
+        time.sleep(0.4)
+        click("Reserve next ready job", command="click-last")
 
     eventually(lambda: ui("activate").returncode == 0, "Could not activate the test window")
     eventually(lambda: visible("alpha", "bravo"), "Test tubes did not appear")
     if expiry:
-        reserve("bravo")
+        click("bravo")
+        reserve()
         eventually(lambda: state(port, 2) == "reserved", "Job #2 was not reserved")
         eventually(lambda: visible("Close"), "Reservation dialog did not appear")
         time.sleep(0.4)
@@ -135,7 +137,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
             lambda: visible("expired") and not visible("Manage reservation"),
             "Expired reservation indicator did not clear",
         )
-        click("Reserve next ready job")
+        reserve()
         eventually(lambda: state(port, 2) == "reserved", "Could not reserve after expiry")
         return
 
@@ -151,8 +153,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
             assert stream.readline() == b"WATCHING 1\r\n"
             assert stream.readline() == b"RESERVED 1 4\r\n"
     eventually(lambda: state(port, 1) == "ready", "Separate worker did not release the job")
-    click("Tube actions")
-    click("Reserve next ready job")
+    reserve()
     eventually(lambda: state(port, 1) == "reserved", "Job #1 was not reserved")
     eventually(lambda: visible("Defer", "Bury job", "Close"), "Reservation controls did not appear")
     time.sleep(0.4)
@@ -263,7 +264,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     anchor = eventually(lambda: item if (item := left()) and item != first else None,
                         "Wheel input did not move the tube list")
     assert not visible("Look up"), "Job search leaked into the Tube tab"
-    click("Jobs", "inspector")
+    click("Jobs", "inspector", "click-first")
     for job in range(1, 11):
         lookup(job)
     assert left() == anchor, "Lookup moved the tube list"
@@ -316,7 +317,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     eventually(lambda: visible("Back to tubes", "Look up"), "Compact results were lost on resize")
     click("Back to tubes")
     eventually(lambda: visible("ter tubes", "Jobs") and not visible("Look up"), "Compact list did not restore its filter and Jobs shortcut")
-    click("Jobs")
+    click("Jobs", command="click-first")
     eventually(lambda: visible("Back to tubes", "Look up"), "Compact Jobs shortcut did not restore search and results")
     ui("key", "end").check_returncode()
     eventually(lambda: visible("Job #1 Ready"), "End did not move the compact results to the last card")
@@ -328,7 +329,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     ui("type", "draft id").check_returncode()
     click("Tube", "inspector", "click-first")
     eventually(lambda: not visible("Look up"), "Search stayed visible after switching to Tube")
-    click("Jobs", "inspector")
+    click("Jobs", "inspector", "click-first")
     eventually(lambda: visible("draft id", "Job #10 Ready"), "Switching tabs lost the draft or results")
     click("Tube", "inspector", "click-first")
     eventually(lambda: visible("Primary payload"), "Changing views lost the Peek")
@@ -338,7 +339,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     time.sleep(0.4)
     click("Secondary")
     eventually(lambda: visible("2 of 2") or visible("2of2"), "The secondary server did not load")
-    click("Jobs", "inspector")
+    click("Jobs", "inspector", "click-first")
     lookup(1)
     eventually(lambda: visible("Secondary payload"), "The second tab showed the wrong payload")
     ui("connection-menu").check_returncode()
@@ -351,9 +352,11 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     click("Primary")
     def primary_restored():
         text = ui("text").stdout
-        return "Primary payload" in text and bool(re.search(r"Jobs\s*[(\{]?\s*10", text))
+        return "primary payload" in text.lower() and bool(
+            re.search(r"jobs\s*[({]?\s*[1il][0o]", text, re.IGNORECASE)
+        )
     eventually(primary_restored, "The primary tab lost its retained results or Peek")
-    click("Jobs")
+    click("Jobs", command="click-first")
     ui("lookup-field").check_returncode()
     ui("key", "select-all").check_returncode()
     ui("type", "1").check_returncode()

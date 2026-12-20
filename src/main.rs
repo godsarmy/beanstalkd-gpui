@@ -32,6 +32,21 @@ fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id).active(|style| style.opacity(0.60))
 }
 
+fn tube_section(title: &'static str, compact: bool) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .when(!compact, |section| section.gap_1())
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .whitespace_nowrap()
+                .when(compact, |heading| heading.line_height(px(16.)))
+                .child(title),
+        )
+}
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -231,7 +246,6 @@ struct Dashboard {
     inspector: Inspector,
     compact_inspector: bool,
     tube_notice: Option<String>,
-    tube_details_open: bool,
     peek_viewer: preview::Viewer,
 
     lookup: Entity<lookup::JobLookup>,
@@ -240,7 +254,6 @@ struct Dashboard {
     pause_seconds: Entity<InputState>,
     tube_pause_task: Option<Task<()>>,
     tube_pause_status: Option<(String, String)>,
-    tube_actions: bool,
     active: bool,
     reservation_opener: Option<String>,
     peek: PeekState,
@@ -326,7 +339,6 @@ impl Dashboard {
             inspector: Inspector::Tube,
             compact_inspector: false,
             tube_notice: None,
-            tube_details_open: false,
             peek_viewer: preview::Viewer::default(),
             lookup,
             worker,
@@ -334,7 +346,6 @@ impl Dashboard {
             pause_seconds,
             tube_pause_task: None,
             tube_pause_status: None,
-            tube_actions: false,
             active: true,
             reservation_opener: None,
             peek: PeekState::Idle,
@@ -463,8 +474,6 @@ impl Dashboard {
     fn select_tube(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_tube.as_deref() != Some(name) {
             self.reset_peek();
-            self.tube_actions = false;
-            self.tube_details_open = false;
             self.reservation_opener = None;
             self.selected_tube = Some(name.to_owned());
             self.tube_notice = None;
@@ -947,128 +956,320 @@ impl Dashboard {
         scroll_frame(("tube-rows-frame", cx.entity_id()), &self.row_scroll).child(body)
     }
 
-    fn tube_details(
-        &self,
-        tube: &TubeSnapshot,
-        preview_height: Pixels,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn tube_header(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
+        let pause_left = tube
+            .stats
+            .as_ref()
+            .ok()
+            .map_or(0, |stats| stats.pause_time_left);
+        let paused = pause_left > 0;
+        let busy = self.tube_pause_task.is_some();
+        let can_reserve = self.worker.read(cx).can_consume();
+        let name = tube.name.clone();
         let theme = cx.theme();
-        let panel = div()
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
+            .gap_1()
+            .px_3()
+            .when(!short, |section| section.pb_1())
             .border_b_1()
-            .border_color(theme.border)
-            .child(div().font_semibold().child(tube.name.clone()));
-
-        let stats = tube.stats.as_ref().ok();
-        let paused = stats.is_some_and(|stats| stats.pause_time_left > 0);
-        let busy = self.tube_pause_task.is_some();
-        let name = tube.name.clone();
-        let target = name.clone();
-        panel
-            .when(paused, |panel| panel.child("Paused"))
-                        .child(button("tube-actions").label("Tube actions")
-                .on_click(cx.listener(|dashboard, _, _, cx| {
-                    dashboard.tube_actions = !dashboard.tube_actions;
-                    cx.notify();
-                })))
-            .child(self.job_inspector(preview_height, cx))
-            .when(self.tube_actions, |panel| panel
-                .child("The next ready job becomes temporarily unavailable to other workers and may differ from the preview.")
-                .child(button("consume-message").label("Reserve next ready job")
-                    .disabled(!self.worker.read(cx).can_consume())
-                    .on_click(cx.listener(move |dashboard, _, _, cx| {
-                        if dashboard.worker.read(cx).can_consume() {
-                            dashboard.reservation_opener = Some(target.clone());
-                            dashboard.worker.update(cx, |worker, cx| worker.consume(target.clone(), cx));
-                            cx.notify();
-                        }
-                    })))
-                .child(div().flex().flex_wrap().items_end().gap_2()
-                    .when(!paused, |row| row.child(div().w(px(160.)).text_sm()
-                        .child("Pause duration (seconds)")
-                        .child(Input::new(&self.pause_seconds).disabled(busy))))
-                    .child(button("tube-pause").label(if paused { "Resume tube" } else { "Pause tube…" })
-                        .disabled(busy)
-                        .on_click(cx.listener(move |dashboard, _, window, cx| {
-                            if paused {
-                                dashboard.apply_pause(name.clone(), 0, cx);
-                            } else {
-                                dashboard.confirm_pause(name.clone(), window, cx);
-                            }
-                        })))))
-            .children(self.tube_pause_status.as_ref().map(|(_, message)| div().text_sm().child(message.clone())))
-            .child(button("tube-details").ghost().label("Tube details").on_click(cx.listener(|dashboard, _, _, cx| {
-                dashboard.tube_details_open = !dashboard.tube_details_open;
-                cx.notify();
-            })))
-            .children(stats.filter(|_| self.tube_details_open).map(|stats| div().flex().flex_wrap().gap_2().text_sm().children([
-                format!("Watching: {}", stats.watching), format!("Waiting: {}", stats.waiting),
-                format!("Using: {}", stats.using), format!("Pause time left: {} s", stats.pause_time_left),
-                format!("Urgent within Ready: {}", stats.jobs_urgent),
-                format!("Created since startup: {}", stats.total_jobs),
-            ])))
-            .children(tube.stats.as_ref().err().map(|error| div().text_sm().child(format!("Tube stats unavailable: {error}"))))
+            .border_color(border)
+            .flex_shrink_0()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .font_semibold()
+                            .child(tube.name.clone()),
+                    )
+                    .when(paused, |title| {
+                        title.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("Paused · {pause_left} s left at last update")),
+                        )
+                    }),
+            )
+            .child(
+                tube_section("Actions", short).child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            button("reserve-ready-job")
+                                .when(short, |button| button.small())
+                                .label("Reserve next")
+                                .disabled(!can_reserve)
+                                .on_click(cx.listener(move |dashboard, _, window, cx| {
+                                    dashboard.confirm_reservation(name.clone(), window, cx);
+                                })),
+                        )
+                        .child(
+                            button("tube-pause")
+                                .when(short, |button| button.small())
+                                .label(if paused { "Resume tube" } else { "Pause tube" })
+                                .disabled(busy)
+                                .on_click(cx.listener({
+                                    let name = tube.name.clone();
+                                    move |dashboard, _, window, cx| {
+                                        if paused {
+                                            dashboard.apply_pause(name.clone(), 0, cx);
+                                        } else {
+                                            dashboard.open_pause_dialog(name.clone(), window, cx);
+                                        }
+                                    }
+                                })),
+                        ),
+                ),
+            )
     }
 
-    fn confirm_pause(&mut self, tube: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(seconds @ 1..) = self.pause_seconds.read(cx).value().trim().parse::<u32>() else {
-            self.tube_pause_status = Some((tube, "Enter a positive number of seconds.".into()));
-            self.pause_seconds
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
-            cx.notify();
-            return;
+    fn tube_stats(&self, tube: &TubeSnapshot, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let section = tube_section("Stats", false).px_3().py_2();
+        let stats = match &tube.stats {
+            Ok(stats) => stats,
+            Err(error) => {
+                return section.child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .child(format!("Stats unavailable. {error}")),
+                );
+            }
         };
+        section.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_sm()
+                .children(
+                    [
+                        (
+                            "Workers",
+                            vec![
+                                format!("Watching {}", stats.watching),
+                                format!("Waiting {}", stats.waiting),
+                                format!("Using {}", stats.using),
+                            ],
+                        ),
+                        (
+                            "Jobs",
+                            vec![
+                                format!("Urgent within Ready {}", stats.jobs_urgent),
+                                format!("Created since startup {}", stats.total_jobs),
+                            ],
+                        ),
+                    ]
+                    .map(|(title, values)| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(rems(3.8))
+                                    .flex_shrink_0()
+                                    .font_semibold()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x_2()
+                                    .children(
+                                        values
+                                            .into_iter()
+                                            .map(|value| div().text_color(muted).child(value)),
+                                    ),
+                            )
+                    }),
+                ),
+        )
+    }
+
+    fn confirm_reservation(&self, tube: String, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
+        let guard = owner.clone();
+        let target = tube.clone();
         jobs::confirm(
             window,
             cx,
-            "Pause tube",
-            format!("Pause {tube} on {} for {seconds} seconds?", self.address),
+            "Reserve next ready job",
+            format!(
+                "Reserve the next ready job in {tube} on {}? The job becomes temporarily unavailable to other workers and may differ from the preview.",
+                self.address
+            ),
             false,
-            |_| true,
+            move |cx| {
+                guard.upgrade().is_some_and(|dashboard| {
+                    let dashboard = dashboard.read(cx);
+                    dashboard.selected_tube.as_deref() == Some(&target)
+                        && dashboard.worker.read(cx).can_consume()
+                })
+            },
             move |cx| {
                 let _ = owner.update(cx, |dashboard, cx| {
-                    dashboard.apply_pause(tube.clone(), seconds, cx)
+                    dashboard.reservation_opener = Some(tube.clone());
+                    dashboard
+                        .worker
+                        .update(cx, |worker, cx| worker.consume(tube.clone(), cx));
+                    cx.notify();
                 });
             },
         );
     }
 
-    fn job_inspector(&self, preview_height: Pixels, cx: &mut Context<Self>) -> Div {
+    fn open_pause_dialog(&self, tube: String, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        let field = self.pause_seconds.clone();
+        let scope = format!("{tube} on {}", self.address);
+        let validation = cx.new(|_| false);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let input = field.clone();
+            let error = validation.clone();
+            let owner = owner.clone();
+            let tube = tube.clone();
+            let invalid = *validation.read(cx);
+            dialog
+                .title("Pause tube")
+                .centered()
+                .width(px(440.))
+                .close_button(false)
+                .overlay_closable(false)
+                .on_ok(|_, _, _| false)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_sm().child(scope.clone()))
+                        .child(
+                            div()
+                                .w(px(180.))
+                                .child("Duration (seconds)")
+                                .child(Input::new(&field)),
+                        )
+                        .when(invalid, |form| {
+                            form.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().danger)
+                                    .child("Enter a positive whole number of seconds."),
+                            )
+                        }),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            button("cancel-pause")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            button("apply-pause")
+                                .primary()
+                                .label("Pause tube")
+                                .on_click(move |_, window, cx| {
+                                    let Ok(seconds @ 1..) =
+                                        input.read(cx).value().trim().parse::<u32>()
+                                    else {
+                                        error.update(cx, |invalid, cx| {
+                                            *invalid = true;
+                                            cx.notify();
+                                        });
+                                        input.update(cx, |input, cx| input.focus(window, cx));
+                                        window.refresh();
+                                        return;
+                                    };
+                                    window.close_dialog(cx);
+                                    let _ = owner.update(cx, |dashboard, cx| {
+                                        dashboard.apply_pause(tube.clone(), seconds, cx)
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn job_inspector(&self, preview_height: Pixels, short: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let controls = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .children(
+                [
+                    (JobQueue::Ready, "Peek Ready"),
+                    (JobQueue::Delayed, "Peek Delayed"),
+                    (JobQueue::Buried, "Peek Buried"),
+                ]
+                .map(|(queue, label)| {
+                    button(label)
+                        .when(short, |button| button.small())
+                        .when(matches!(queue, JobQueue::Ready), |button| button.primary())
+                        .label(label)
+                        .disabled(matches!(self.peek, PeekState::Loading(_)))
+                        .on_click(cx.listener(move |dashboard, _, _, cx| {
+                            dashboard.peek(queue, cx);
+                        }))
+                }),
+            );
         let panel = div()
             .flex()
             .flex_col()
-            .items_start()
             .gap_2()
-            .p_3()
+            .px_3()
+            .pb_2()
+            .when(!short, |panel| panel.pt_2())
             .border_b_1()
-            .border_color(theme.border)
-            .child("Inspect without reserving")
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        (JobQueue::Ready, "Peek Ready"),
-                        (JobQueue::Delayed, "Peek Delayed"),
-                        (JobQueue::Buried, "Peek Buried"),
-                    ]
-                    .map(|(queue, label)| {
-                        button(label)
-                            .when(matches!(queue, JobQueue::Ready), |button| button.primary())
-                            .label(label)
-                            .disabled(matches!(self.peek, PeekState::Loading(_)))
-                            .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                dashboard.peek(queue, cx);
-                            }))
-                    }),
-                ),
-            );
+            .border_color(border)
+            .child(tube_section("Inspections", short).child(controls))
+            .when(!short, |panel| {
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Peek without reserving"),
+                )
+            })
+            .when(short, |panel| {
+                panel.children(
+                    self.tube_pause_status
+                        .as_ref()
+                        .filter(|(tube, _)| self.selected_tube.as_deref() == Some(tube))
+                        .map(|(_, message)| {
+                            div().text_sm().text_color(muted).child(message.clone())
+                        }),
+                )
+            });
 
         match &self.peek {
             PeekState::Idle => panel,
@@ -1175,14 +1376,14 @@ impl Render for Dashboard {
                 dashboard.show_inspector([Inspector::Tube, Inspector::Jobs][*index], cx);
             }));
         let filter = self.tube_toolbar(columns, (compact && show_tube_list).then(jobs_tab), cx);
+        let selected = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .tubes
+                .iter()
+                .find(|tube| self.selected_tube.as_deref() == Some(&tube.name))
+        });
         let inspector_body = (!compact || !show_tube_list).then(|| match self.inspector {
             Inspector::Tube => {
-                let selected = self.snapshot.as_ref().and_then(|snapshot| {
-                    snapshot
-                        .tubes
-                        .iter()
-                        .find(|tube| self.selected_tube.as_deref() == Some(&tube.name))
-                });
                 scroll_frame(("tube-inspector-frame", cx.entity_id()), &self.tube_scroll).child(
                     scroll_body(
                         ("tube-inspector-body", cx.entity_id()),
@@ -1198,11 +1399,12 @@ impl Render for Dashboard {
                             .map(|notice| div().p_2().child(notice.clone())),
                     )
                     .when_some(selected, |body, tube| {
-                        body.child(self.tube_details(
-                            tube,
+                        body.child(self.job_inspector(
                             self.tube_body_height.preview_cap(preview_height),
+                            short,
                             cx,
                         ))
+                        .child(self.tube_stats(tube, cx))
                     })
                     .when(selected.is_none(), |body| {
                         body.child(div().p_2().child("Select a tube to inspect its next job."))
@@ -1213,6 +1415,9 @@ impl Render for Dashboard {
                 .lookup
                 .update(cx, |lookup, cx| lookup.results(preview_height, cx)),
         });
+        let tube_header = (self.inspector == Inspector::Tube && (!compact || !show_tube_list))
+            .then(|| selected.map(|tube| self.tube_header(tube, short, cx)))
+            .flatten();
         let inspector = || {
             div()
                 .flex()
@@ -1220,11 +1425,14 @@ impl Render for Dashboard {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .gap_1()
+                .when(!short || self.inspector == Inspector::Jobs, |panel| {
+                    panel.gap_1()
+                })
                 .child(tabs)
                 .when(self.inspector == Inspector::Jobs, |panel| {
                     panel.child(lookup_form)
                 })
+                .children(tube_header)
                 .children(inspector_body)
         };
         let workspace = div().flex_1().min_h_0().min_w_0().flex();
@@ -1281,6 +1489,12 @@ impl Render for Dashboard {
             .children(
                 self.tube_pause_status
                     .as_ref()
+                    .filter(|(tube, _)| {
+                        !(short
+                            && self.inspector == Inspector::Tube
+                            && (!compact || !show_tube_list)
+                            && self.selected_tube.as_deref() == Some(tube))
+                    })
                     .map(|(_, status)| status)
                     .or(self.send_status.as_ref())
                     .map(|status| div().px_2().text_sm().truncate().child(status.clone())),
