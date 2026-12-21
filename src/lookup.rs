@@ -411,7 +411,7 @@ impl JobLookup {
             .child(
                 button("lookup-dismiss")
                     .ghost()
-                    .icon(assets::IconName::X)
+                    .label("×")
                     .tooltip("Close job card")
                     .accessibility_label(format!("Close job #{id} card"))
                     .disabled(matches!(self.pending, Some((pending, Some(_))) if pending == id))
