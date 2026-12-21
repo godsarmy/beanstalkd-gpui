@@ -1408,19 +1408,26 @@ impl Dashboard {
                     ),
                 )
             }
-            PeekState::Finished(queue, Ok(Some(job)), time) => panel
-                .child(div().font_semibold().child(format!(
-                    "Job #{} · State when peeked: {}",
-                    job.id,
-                    queue.name()
-                )))
-                .child(div().text_sm().child(observation_age(*time, "Peeked")))
-                .child(self.peek_viewer.render(
-                    ("peek-payload", job.id),
-                    &job.payload,
-                    preview_height,
-                    cx,
-                )),
+            PeekState::Finished(queue, Ok(Some(job)), time) => {
+                let state = match queue {
+                    JobQueue::Ready => "Ready",
+                    JobQueue::Delayed => "Delayed",
+                    JobQueue::Buried => "Buried",
+                };
+                panel
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(format!("Job #{} · {state}", job.id)),
+                    )
+                    .child(div().text_sm().child(observation_age(*time, "Peeked at")))
+                    .child(self.peek_viewer.render(
+                        ("peek-payload", job.id),
+                        &job.payload,
+                        preview_height,
+                        cx,
+                    ))
+            }
         }
     }
 }
