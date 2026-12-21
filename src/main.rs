@@ -302,6 +302,8 @@ struct Dashboard {
     active: bool,
     reservation_opener: Option<String>,
     peek: PeekState,
+    peek_stats: Option<Result<Option<mamenoki::JobStatistics>, String>>,
+    peek_details_open: bool,
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
     _sort_subscription: Subscription,
@@ -418,6 +420,8 @@ impl Dashboard {
             active: true,
             reservation_opener: None,
             peek: PeekState::Idle,
+            peek_stats: None,
+            peek_details_open: false,
             peek_task: None,
             _search_subscription: subscription,
             _sort_subscription: sort_subscription,
@@ -633,6 +637,8 @@ impl Dashboard {
     fn reset_peek(&mut self) {
         self.peek_task = None;
         self.peek = PeekState::Idle;
+        self.peek_stats = None;
+        self.peek_details_open = false;
         self.peek_viewer = preview::Viewer::default();
     }
 
@@ -732,18 +738,43 @@ impl Dashboard {
         if matches!(self.peek, PeekState::Loading(_)) {
             return;
         }
+        self.reset_peek();
         self.peek = PeekState::Loading(queue);
         cx.notify();
 
         let address = self.address.clone();
-        let fetch = cx.background_spawn(async move { server::peek(&address, &tube, queue) });
+        let peek_address = address.clone();
+        let peek_tube = tube.clone();
+        let fetch =
+            cx.background_spawn(async move { server::peek(&peek_address, &peek_tube, queue) });
         self.peek_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
-            let _ = dashboard.update(cx, |dashboard, cx| {
-                dashboard.peek_viewer = preview::Viewer::default();
-                dashboard.peek = PeekState::Finished(queue, result, SystemTime::now());
-                cx.notify();
-            });
+            let id = result
+                .as_ref()
+                .ok()
+                .and_then(|job| job.as_ref())
+                .map(|job| job.id);
+            if dashboard
+                .update(cx, |dashboard, cx| {
+                    dashboard.peek = PeekState::Finished(queue, result, SystemTime::now());
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            if let Some(id) = id {
+                let stats = cx
+                    .background_spawn(async move {
+                        server::job_stats(&address, id)
+                            .map(|stats| stats.filter(|stats| stats.tube == tube))
+                    })
+                    .await;
+                let _ = dashboard.update(cx, |dashboard, cx| {
+                    dashboard.peek_stats = Some(stats);
+                    cx.notify();
+                });
+            }
         }));
     }
 }
@@ -1409,24 +1440,61 @@ impl Dashboard {
                 )
             }
             PeekState::Finished(queue, Ok(Some(job)), time) => {
-                let state = match queue {
-                    JobQueue::Ready => "Ready",
-                    JobQueue::Delayed => "Delayed",
-                    JobQueue::Buried => "Buried",
-                };
-                panel
-                    .child(
-                        div()
-                            .font_semibold()
-                            .child(format!("Job #{} · {state}", job.id)),
-                    )
-                    .child(div().text_sm().child(observation_age(*time, "Peeked at")))
+                let id = job.id;
+                let tube = self.selected_tube.as_deref().unwrap_or_default();
+                let stats = self
+                    .peek_stats
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .and_then(Option::as_ref);
+                let state = stats.map_or(queue.name(), |stats| stats.state.as_str());
+                let open_job = div().flex().child(
+                    button("open-peeked-job")
+                        .label("Open in Jobs")
+                        .when(short, |button| button.small())
+                        .disabled(self.lookup.read(cx).is_busy())
+                        .on_click(cx.listener(move |dashboard, _, window, cx| {
+                            dashboard.lookup.update(cx, |lookup, cx| {
+                                lookup.open_peeked_job(id, window, cx);
+                            });
+                        })),
+                );
+                let card = lookup::job_card(cx)
+                    .child(lookup::job_header(
+                        id,
+                        state,
+                        open_job,
+                        lookup::job_metadata(tube, *time, "Peeked at", cx),
+                    ))
                     .child(self.peek_viewer.render(
-                        ("peek-payload", job.id),
+                        ("peek-payload", id),
                         &job.payload,
                         preview_height,
                         cx,
                     ))
+                    .children(match &self.peek_stats {
+                        None => Some("Loading job stats…".to_owned()),
+                        Some(Ok(None)) => Some("Job is no longer available.".to_owned()),
+                        Some(Err(error)) => Some(format!("Stats unavailable. {error}")),
+                        Some(Ok(Some(_))) if state != queue.name() => {
+                            Some(format!("Peeked while {queue_state}. State changed before stats were loaded.", queue_state = queue.name()))
+                        }
+                        Some(Ok(Some(_))) => None,
+                    }.map(|message| div().text_sm().child(message)))
+                    .when_some(stats, |panel, stats| {
+                        panel
+                            .child(lookup::job_metrics(stats, short, cx))
+                            .child(lookup::job_details(
+                                stats,
+                                self.peek_details_open,
+                                button("peek-details").on_click(cx.listener(|dashboard, _, _, cx| {
+                                    dashboard.peek_details_open = !dashboard.peek_details_open;
+                                    cx.notify();
+                                })),
+                                cx,
+                            ))
+                    });
+                panel.child(card)
             }
         }
     }

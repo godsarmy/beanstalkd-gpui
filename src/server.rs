@@ -92,6 +92,13 @@ pub fn lookup_job(address: &str, id: u64) -> Result<Option<JobDetails>, String> 
     })
 }
 
+pub fn job_stats(address: &str, id: u64) -> Result<Option<JobStatistics>, String> {
+    run_request(async {
+        let mut connection = payload_connection(address).await?;
+        read_job_stats(&mut connection, id).await
+    })
+}
+
 async fn read_job_stats(
     connection: &mut BufReader<TcpStream>,
     id: u64,
@@ -666,6 +673,8 @@ mod tests {
         assert_eq!(looked_up.stats.priority, 0);
         assert_eq!(looked_up.payload.text(), Some("hello"));
         assert!(lookup_job(&endpoint, job_id + 1).unwrap().is_none());
+        assert_eq!(job_stats(&endpoint, job_id).unwrap().unwrap().id, job_id);
+        assert!(job_stats(&endpoint, job_id + 1).unwrap().is_none());
 
         assert_eq!(
             pause_tube(&endpoint, "missing-tube", 60).unwrap_err(),
