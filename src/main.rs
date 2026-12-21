@@ -49,6 +49,28 @@ fn tube_section(title: &'static str, compact: bool) -> Div {
         )
 }
 
+fn stat_tile(label: &'static str, value: String, short: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .min_w_0()
+        .rounded_md()
+        .bg(theme.muted)
+        .px_2()
+        .when(!short, |tile| tile.py_1())
+        .child(
+            div()
+                .font_semibold()
+                .when(short, |value| value.text_sm())
+                .child(value),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+}
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -1064,9 +1086,6 @@ impl Dashboard {
         let remaining = self.pause_remaining(&tube.name);
         let pause_left = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
         let paused = pause_left > 0;
-        let busy = self.tube_pause_task.is_some();
-        let can_reserve = self.can_reserve(&tube.name, cx);
-        let name = tube.name.clone();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -1102,40 +1121,47 @@ impl Dashboard {
                         )
                     }),
             )
+    }
+
+    fn tube_actions(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
+        let paused = !self.pause_remaining(&tube.name).is_zero();
+        let busy = self.tube_pause_task.is_some();
+        let can_reserve = self.can_reserve(&tube.name, cx);
+        let name = tube.name.clone();
+        let muted = cx.theme().muted_foreground;
+        tube_section("Actions", short)
+            .px_3()
+            .py_2()
             .child(
-                tube_section("Actions", short).child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(
-                            button("reserve-ready-job")
-                                .when(short, |button| button.small())
-                                .label("Reserve next")
-                                .disabled(!can_reserve)
-                                .on_click(cx.listener(move |dashboard, _, window, cx| {
-                                    dashboard.confirm_reservation(name.clone(), window, cx);
-                                })),
-                        )
-                        .child(
-                            button("tube-pause")
-                                .when(short, |button| button.small())
-                                .label(if paused { "Resume tube" } else { "Pause tube" })
-                                .disabled(busy)
-                                .on_click(cx.listener({
-                                    let name = tube.name.clone();
-                                    move |dashboard, _, window, cx| {
-                                        if paused {
-                                            dashboard.apply_pause(name.clone(), 0, cx);
-                                        } else {
-                                            dashboard.open_pause_dialog(name.clone(), window, cx);
-                                        }
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        button("reserve-ready-job")
+                            .when(short, |button| button.small())
+                            .label("Reserve next")
+                            .disabled(!can_reserve)
+                            .on_click(cx.listener(move |dashboard, _, window, cx| {
+                                dashboard.confirm_reservation(name.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        button("tube-pause")
+                            .when(short, |button| button.small())
+                            .label(if paused { "Resume tube" } else { "Pause tube" })
+                            .disabled(busy)
+                            .on_click(cx.listener({
+                                let name = tube.name.clone();
+                                move |dashboard, _, window, cx| {
+                                    if paused {
+                                        dashboard.apply_pause(name.clone(), 0, cx);
+                                    } else {
+                                        dashboard.open_pause_dialog(name.clone(), window, cx);
                                     }
-                                })),
-                        ),
-                ),
+                                }
+                            })),
+                    ),
             )
             .children(
                 self.tube_pause_status
@@ -1151,9 +1177,12 @@ impl Dashboard {
             )
     }
 
-    fn tube_stats(&self, tube: &TubeSnapshot, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let section = tube_section("Stats", false).px_3().py_2();
+    fn tube_stats(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
+        let section = tube_section("Stats", short)
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
         let stats = match &tube.stats {
             Ok(stats) => stats,
             Err(error) => {
@@ -1165,58 +1194,53 @@ impl Dashboard {
                 );
             }
         };
-        section.child(
+        let group = |title, width, tile_width, metrics: &[(&'static str, String)]| {
             div()
-                .min_w_0()
-                .flex_1()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .flex_basis(width)
+                .flex_grow_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().font_medium().child(title))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(metrics.iter().map(|(label, count)| {
+                            stat_tile(label, count.clone(), short, cx)
+                                .flex_basis(tile_width)
+                                .flex_grow_1()
+                        })),
+                )
+        };
+        section.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x_4()
+                .gap_y_2()
                 .text_sm()
-                .children(
-                    [
-                        (
-                            "Workers",
-                            vec![
-                                format!("Watching {}", stats.watching),
-                                format!("Waiting {}", stats.waiting),
-                                format!("Using {}", stats.using),
-                            ],
-                        ),
-                        (
-                            "Jobs",
-                            vec![
-                                format!("Urgent within Ready {}", stats.jobs_urgent),
-                                format!("Created since startup {}", stats.total_jobs),
-                            ],
-                        ),
-                    ]
-                    .map(|(title, values)| {
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(rems(3.8))
-                                    .flex_shrink_0()
-                                    .font_semibold()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x_2()
-                                    .children(
-                                        values
-                                            .into_iter()
-                                            .map(|value| div().text_color(muted).child(value)),
-                                    ),
-                            )
-                    }),
-                ),
+                .child(group(
+                    "Workers",
+                    rems(13.),
+                    rems(4.125),
+                    &[
+                        ("Watching", stats.watching.to_string()),
+                        ("Waiting", stats.waiting.to_string()),
+                        ("Using", stats.using.to_string()),
+                    ],
+                ))
+                .child(group(
+                    "Jobs",
+                    rems(23.),
+                    rems(11.25),
+                    &[
+                        ("Urgent among ready", stats.jobs_urgent.to_string()),
+                        ("Created since startup", stats.total_jobs.to_string()),
+                    ],
+                )),
         )
     }
 
@@ -1333,7 +1357,6 @@ impl Dashboard {
     fn job_inspector(&self, preview_height: Pixels, short: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let border = theme.border;
-        let muted = theme.muted_foreground;
         let controls = div()
             .min_w_0()
             .flex_1()
@@ -1367,15 +1390,7 @@ impl Dashboard {
             .when(!short, |panel| panel.pt_2())
             .border_b_1()
             .border_color(border)
-            .child(tube_section("Inspections", short).child(controls))
-            .when(!short, |panel| {
-                panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Peek without reserving"),
-                )
-            });
+            .child(tube_section("Inspections", short).child(controls));
 
         match &self.peek {
             PeekState::Idle => panel,
@@ -1505,12 +1520,13 @@ impl Render for Dashboard {
                             .map(|notice| div().p_2().child(notice.clone())),
                     )
                     .when_some(selected, |body, tube| {
-                        body.child(self.job_inspector(
-                            self.tube_body_height.preview_cap(preview_height),
-                            short,
-                            cx,
-                        ))
-                        .child(self.tube_stats(tube, cx))
+                        body.child(self.tube_stats(tube, short, cx))
+                            .child(self.job_inspector(
+                                self.tube_body_height.preview_cap(preview_height),
+                                short,
+                                cx,
+                            ))
+                            .child(self.tube_actions(tube, short, cx))
                     })
                     .when(selected.is_none(), |body| {
                         body.child(div().p_2().child("Select a tube to inspect its next job."))
@@ -1643,7 +1659,6 @@ impl Dashboard {
         });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let tile = theme.muted;
         let has_activity = self.refresh_error.is_some()
             || self.send_status.is_some()
             || self.lookup.read(cx).write_status().is_some()
@@ -1736,23 +1751,13 @@ impl Dashboard {
                     .flex()
                     .gap_1()
                     .children(COUNT_LABELS.into_iter().enumerate().map(|(index, label)| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded_md()
-                            .bg(tile)
-                            .px_2()
-                            .when(!short, |cell| cell.py_1())
-                            .child(
-                                div()
-                                    .font_semibold()
-                                    .when(short, |value| value.text_sm())
-                                    .child(totals.map_or_else(
-                                        || "—".into(),
-                                        |counts| counts[index].to_string(),
-                                    )),
-                            )
-                            .child(div().text_xs().text_color(muted).child(label))
+                        stat_tile(
+                            label,
+                            totals.map_or_else(|| "—".into(), |counts| counts[index].to_string()),
+                            short,
+                            cx,
+                        )
+                        .flex_1()
                     })),
             )
     }
