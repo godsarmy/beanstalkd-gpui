@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use gpui_kit::{
     base::{Disableable, ElementExt, StyledExt},
     component::{
-        ActiveTheme,
+        ActiveTheme, Sizable,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
     },
@@ -48,6 +48,7 @@ struct JobCard {
     viewer: preview::Viewer,
     inspected: SystemTime,
     delay_input: Option<Entity<InputState>>,
+    details_open: bool,
     status: String,
 }
 
@@ -69,6 +70,7 @@ fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> boo
                 viewer: preview::Viewer::default(),
                 inspected,
                 delay_input: None,
+                details_open: false,
                 status,
             },
         );
@@ -379,7 +381,7 @@ impl JobLookup {
             "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
             _ => None,
         };
-        let actions = div()
+        let header_actions = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -416,76 +418,94 @@ impl JobLookup {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_start()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
+                            .flex_wrap()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_semibold()
-                                            .child(format!("Job #{}", stats.id)),
-                                    )
-                                    .child(
-                                        div()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(border)
-                                            .px_2()
-                                            .text_sm()
-                                            .child(state.to_owned()),
-                                    ),
+                                    .text_lg()
+                                    .font_semibold()
+                                    .child(format!("Job #{id} · {state}")),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().font_semibold().child("Tube"))
-                                    .child(div().text_sm().child(stats.tube.clone())),
-                            ),
+                            .child(header_actions),
                     )
-                    .child(actions),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x_2()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(div().min_w_0().child(format!("Tube: {}", stats.tube)))
+                            .child(crate::observation_age(card.inspected, "Inspected at")),
+                    ),
             )
-            .when(queued, |view| view.child(self.render_actions(card, cx)))
             .when(!card.status.is_empty(), |view| {
                 view.child(div().text_sm().child(card.status.clone()))
             })
             .child(
-                div()
-                    .text_sm()
-                    .child(crate::observation_age(card.inspected, "Inspected")),
-            )
-            .child(
                 card.viewer
                     .render(("lookup-payload", id), &job.payload, preview_height, cx),
+            )
+            .when(queued, |view| {
+                view.child(
+                    crate::tube_section("Actions", false).child(self.render_actions(card, cx)),
+                )
+            })
+            .child(
+                div().flex().flex_wrap().gap_1().children(
+                    [
+                        Some(("Priority", stats.priority.to_string())),
+                        Some(("Age", format!("{} s", stats.age))),
+                        time_left,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(|(label, value)| {
+                        crate::stat_tile(label, value, false, cx)
+                            .flex_basis(rems(8.))
+                            .flex_grow_1()
+                    }),
+                ),
             )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .child(metric("Priority", stats.priority.to_string(), muted))
-                    .child(metric("Age", format!("{} s", stats.age), muted))
-                    .children(time_left.map(|(name, value)| metric(name, value, muted)))
-                    .children([
-                        metric("Time to run", format!("{} s", stats.time_to_run), muted),
-                        metric("Reserves", stats.reserves.to_string(), muted),
-                        metric("Releases", stats.releases.to_string(), muted),
-                        metric("Timeouts", stats.timeouts.to_string(), muted),
-                        metric("Buries", stats.buries.to_string(), muted),
-                        metric("Kicks", stats.kicks.to_string(), muted),
-                    ]),
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        button(("lookup-details", id))
+                            .small()
+                            .ghost()
+                            .label(if card.details_open {
+                                "Hide details"
+                            } else {
+                                "Show details"
+                            })
+                            .on_click(cx.listener(move |lookup, _, _, cx| {
+                                if let Some(card) = lookup.card_mut(id) {
+                                    card.details_open = !card.details_open;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(card.details_open, |view| {
+                        view.child(div().flex().flex_wrap().gap_4().children([
+                            metric("Time to run", format!("{} s", stats.time_to_run), muted),
+                            metric("Reserves", stats.reserves.to_string(), muted),
+                            metric("Releases", stats.releases.to_string(), muted),
+                            metric("Timeouts", stats.timeouts.to_string(), muted),
+                            metric("Buries", stats.buries.to_string(), muted),
+                            metric("Kicks", stats.kicks.to_string(), muted),
+                        ]))
+                    }),
             )
     }
 
@@ -559,7 +579,9 @@ impl JobLookup {
 
 fn metric(label: &'static str, value: String, muted: Hsla) -> Div {
     div()
-        .min_w(px(88.))
+        .flex_basis(relative(0.27))
+        .flex_grow_1()
+        .min_w(rems(5.5))
         .flex()
         .flex_col()
         .gap_1()
