@@ -385,15 +385,15 @@ def exercise_recovery(helper, app_pid, primary_port, primary_server):
     primary_server.terminate()
     primary_server.wait(timeout=5)
     click("Refresh")
-    eventually(lambda: visible("Offline", "Stale", "Reconnect"), "No stale snapshot after stopping server")
+    eventually(lambda: visible("Connection refused", "Stale", "Retry"), "No stale snapshot after stopping server")
     assert update_stamp(ui("text").stdout) == old_update and visible("65"), "A failed refresh replaced the saved snapshot"
     click("Secondary")
     eventually(lambda: visible("Secondary payload"), "The other tab failed while primary was offline")
     click("Primary")
     with process("beanstalkd", "-l", "127.0.0.1", "-p", str(primary_port)):
         eventually(lambda: seed(primary_port), "Could not restart the primary test server")
-        click("Reconnect")
-        eventually(lambda: visible("Connected", "disappeared during refresh"), "Reconnect did not clear the vanished tube")
+        click("Retry")
+        eventually(lambda: visible("Version", "disappeared during refresh"), "Reconnect did not clear the vanished tube")
         assert not visible("Stale")
         exercise_minimum_composer(helper, app_pid, primary_port)
         exercise_send_options(helper, app_pid, primary_port)
@@ -459,7 +459,7 @@ def exercise_connection_editor(helper, app_pid, port):
     ui("key", "select-all").check_returncode()
     ui("type", str(port)).check_returncode()
     click("Save and Connect")
-    eventually(lambda: visible("Connected", "Local Smoke Test"), "Could not connect at minimum size")
+    eventually(lambda: visible("Version", "Local Smoke Test"), "Could not connect at minimum size")
 
 
 def capture_layouts(helper, app_pid, directory, label):

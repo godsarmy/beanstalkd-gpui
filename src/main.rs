@@ -262,6 +262,12 @@ enum PeekState {
     Finished(JobQueue, Result<Option<server::Job>, String>, SystemTime),
 }
 
+enum ConnectionStatus {
+    Connected,
+    Connecting,
+    Offline,
+}
+
 struct Dashboard {
     address: String,
     snapshot: Option<ServerSnapshot>,
@@ -434,13 +440,13 @@ impl Dashboard {
         dashboard
     }
 
-    fn tab_status(&self) -> &'static str {
+    fn connection_status(&self) -> ConnectionStatus {
         if self.refresh_error.is_some() {
-            "Offline"
+            ConnectionStatus::Offline
         } else if self.snapshot.is_some() {
-            "Connected"
+            ConnectionStatus::Connected
         } else {
-            "Connecting"
+            ConnectionStatus::Connecting
         }
     }
 
@@ -1842,11 +1848,14 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().min_w_0().flex_1().text_sm().truncate().child(format!(
-                        "{} · {}",
-                        self.tab_status(),
-                        self.address
-                    )))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_sm()
+                            .truncate()
+                            .child(self.address.clone()),
+                    )
                     .child(self.refresh_switch(cx))
                     .child(
                         button("refresh")

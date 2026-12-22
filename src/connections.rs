@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::{
     base::{Disableable, Selectable, StyledExt},
     component::{
-        ActiveTheme, Theme, ThemeMode, WindowExt,
+        ActiveTheme, Icon, Theme, ThemeMode, WindowExt,
         button::ButtonVariants,
         dialog::DialogId,
         input::{Input, InputState},
@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    APP_ICON, Dashboard, button,
+    APP_ICON, ConnectionStatus, Dashboard, button,
     profiles::{self, Appearance, Profile, Profiles},
 };
 
@@ -757,7 +757,24 @@ impl Render for Connections {
                             .overflow_x_scroll()
                             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                                 let id = tab.dashboard.entity_id();
-                                let status = tab.dashboard.read(cx).tab_status();
+                                let theme = cx.theme();
+                                let (status, icon, color) =
+                                    match tab.dashboard.read(cx).connection_status() {
+                                        ConnectionStatus::Connected => (
+                                            "Connected",
+                                            assets::IconName::CircleCheck,
+                                            theme.success,
+                                        ),
+                                        ConnectionStatus::Connecting => (
+                                            "Connecting",
+                                            assets::IconName::Clock,
+                                            theme.muted_foreground,
+                                        ),
+                                        ConnectionStatus::Offline => {
+                                            ("Offline", assets::IconName::CircleX, theme.danger)
+                                        }
+                                    };
+                                let status_label = format!("{} · {status}", tab.name);
                                 let selected = self.active_tab == Some(index);
                                 let reservation =
                                     tab.dashboard.read(cx).worker.read(cx).reserved_job_id();
@@ -772,8 +789,10 @@ impl Render for Connections {
                                         button(("server-tab", id))
                                             .ghost()
                                             .max_w(px(235.))
-                                            .label(format!("{status} · {}", tab.name))
-                                            .tooltip(format!("{} · {status}", tab.name))
+                                            .icon(Icon::from(icon).text_color(color))
+                                            .label(tab.name.clone())
+                                            .accessibility_label(status_label.clone())
+                                            .tooltip(status_label)
                                             .selected(selected)
                                             .on_click(cx.listener(
                                                 move |connections, _, window, cx| {
