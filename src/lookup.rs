@@ -6,6 +6,8 @@ use gpui_kit::{
         ActiveTheme, Sizable,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
+        tag::Tag,
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -427,7 +429,7 @@ impl JobLookup {
                 id,
                 &stats.state,
                 header_actions,
-                job_metadata(&stats.tube, card.inspected, "Inspected at", cx),
+                job_metadata(&stats.tube, card.inspected, "Inspected", cx),
             ))
             .when(!card.status.is_empty(), |view| {
                 view.child(div().text_sm().child(card.status.clone()))
@@ -567,20 +569,45 @@ fn job_title(id: u64, state: &str) -> Div {
         other => other,
     };
     div()
-        .text_lg()
-        .font_semibold()
-        .child(format!("Job #{id} · {state}"))
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(div().text_lg().font_semibold().child(format!("Job #{id}")))
+        .child(Tag::secondary().small().text_xs().child(state.to_owned()))
 }
 
 pub(crate) fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let (hour, minute, second) = crate::utc_clock(time);
+    let full_time = format!("{label} at {hour:02}:{minute:02}:{second:02} UTC");
     div()
         .flex()
         .flex_wrap()
-        .gap_x_2()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(div().min_w_0().child(format!("Tube: {tube}")))
-        .child(crate::observation_age(time, label))
+        .items_baseline()
+        .justify_between()
+        .gap_x_3()
+        .gap_y_1()
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .min_w_0()
+                .max_w_full()
+                .text_sm()
+                .child(div().flex_shrink_0().text_color(muted).child("Tube"))
+                .child(div().min_w_0().child(tube.to_owned())),
+        )
+        .child(
+            div()
+                .id("job-observed-at")
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("{label} {hour:02}:{minute:02} UTC"))
+                .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx)),
+        )
 }
 
 pub(crate) fn job_metrics(stats: &mamenoki::JobStatistics, short: bool, cx: &App) -> Div {

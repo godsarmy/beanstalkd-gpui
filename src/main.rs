@@ -1460,11 +1460,12 @@ impl Dashboard {
                         })),
                 );
                 let card = lookup::job_card(cx)
+                    .id(("peek-card", id))
                     .child(lookup::job_header(
                         id,
                         state,
                         open_job,
-                        lookup::job_metadata(tube, *time, "Peeked at", cx),
+                        lookup::job_metadata(tube, *time, "Peeked", cx),
                     ))
                     .child(self.peek_viewer.render(
                         ("peek-payload", id),
@@ -1500,18 +1501,18 @@ impl Dashboard {
     }
 }
 
-fn observation_age(time: SystemTime, label: &str) -> String {
+fn utc_clock(time: SystemTime) -> (u64, u64, u64) {
     let since_epoch = time
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let clock = since_epoch % 86_400;
-    format!(
-        "{label} {:02}:{:02}:{:02} UTC",
-        clock / 3600,
-        clock / 60 % 60,
-        clock % 60
-    )
+    (clock / 3600, clock / 60 % 60, clock % 60)
+}
+
+fn observation_age(time: SystemTime, label: &str) -> String {
+    let (hour, minute, second) = utc_clock(time);
+    format!("{label} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
 impl Render for Dashboard {
