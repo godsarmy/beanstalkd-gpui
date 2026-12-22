@@ -1819,10 +1819,6 @@ impl Dashboard {
         });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let has_activity = self.send_status.is_some()
-            || self.lookup.read(cx).write_status().is_some()
-            || self.worker.read(cx).status().is_some()
-            || self.tube_pause_status.is_some();
         let offline = self.refresh_error.is_some();
         let updated = self.last_update.map(|time| {
             observation_age(
@@ -1834,6 +1830,27 @@ impl Dashboard {
                 },
             )
         });
+        let actions = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(self.send_button(cx).when(narrow, |button| button.small()))
+            .child(
+                button("server-activity")
+                    .ghost()
+                    .when(narrow, |button| button.small())
+                    .label("Activity")
+                    .disabled(!self.has_activity(cx))
+                    .on_click(cx.listener(|dashboard, _, window, cx| {
+                        dashboard.open_activity(window, cx);
+                    })),
+            );
+        let (top_actions, lower_actions) = if narrow {
+            (None, Some(actions.ml_auto()))
+        } else {
+            (Some(actions), None)
+        };
         div()
             .flex()
             .flex_col()
@@ -1874,7 +1891,7 @@ impl Dashboard {
                                 }
                             })),
                     )
-                    .when(!narrow, |row| row.child(self.send_button(cx))),
+                    .children(top_actions),
             )
             .child(
                 div()
@@ -1898,18 +1915,7 @@ impl Dashboard {
                             stats.uptime
                         ))
                     }))
-                    .when(narrow, |row| row.child(self.send_button(cx).small()))
-                    .when(has_activity, |row| {
-                        row.child(
-                            button("server-activity")
-                                .ghost()
-                                .small()
-                                .label("Activity")
-                                .on_click(cx.listener(|dashboard, _, window, cx| {
-                                    dashboard.open_activity(window, cx)
-                                })),
-                        )
-                    }),
+                    .children(lower_actions),
             )
             .child(
                 div()
@@ -1934,6 +1940,13 @@ impl Dashboard {
             .on_change(
                 cx.listener(|dashboard, enabled, _, cx| dashboard.set_auto_refresh(*enabled, cx)),
             )
+    }
+
+    fn has_activity(&self, cx: &App) -> bool {
+        self.send_status.is_some()
+            || self.lookup.read(cx).write_status().is_some()
+            || self.worker.read(cx).status().is_some()
+            || self.tube_pause_status.is_some()
     }
 
     fn open_activity(&self, window: &mut Window, cx: &mut Context<Self>) {
