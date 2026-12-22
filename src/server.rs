@@ -1,5 +1,6 @@
 use std::{
     future::Future,
+    io,
     time::{Duration, Instant},
 };
 
@@ -25,8 +26,40 @@ pub struct TubeSnapshot {
     pub stats: Result<TubeStatistics, String>,
 }
 
-pub fn snapshot(address: &str) -> Result<ServerSnapshot, String> {
-    run_request(fetch_snapshot(address))
+#[derive(Debug)]
+pub struct SnapshotError {
+    summary: &'static str,
+    details: String,
+}
+
+impl SnapshotError {
+    pub fn summary(&self) -> &'static str {
+        self.summary
+    }
+
+    pub fn details(&self) -> &str {
+        &self.details
+    }
+}
+
+pub fn snapshot(address: &str) -> Result<ServerSnapshot, SnapshotError> {
+    let runtime = runtime().map_err(|details| SnapshotError {
+        summary: "Could not start a network request",
+        details,
+    })?;
+    let result = runtime.block_on(async {
+        tokio::time::timeout(REQUEST_TIMEOUT, fetch_snapshot(address))
+            .await
+            .map_err(|_| SnapshotError {
+                summary: "Request timed out",
+                details: format!(
+                    "Server did not respond within {} seconds.",
+                    REQUEST_TIMEOUT.as_secs()
+                ),
+            })?
+    });
+    runtime.shutdown_background();
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -532,9 +565,13 @@ pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
 }
 
 async fn connect(address: &str) -> Result<BeanstalkClient, String> {
-    let mut channel = BeanstalkChannel::connect(&address.to_string())
+    open_client(address)
         .await
-        .map_err(|error| format!("Could not connect: {error}"))?;
+        .map_err(|error| format!("Could not connect: {error}"))
+}
+
+async fn open_client(address: &str) -> io::Result<BeanstalkClient> {
+    let mut channel = BeanstalkChannel::connect(&address.to_string()).await?;
     let client = channel.create_client();
 
     // Each operation owns its connection until the request runtime shuts down.
@@ -542,16 +579,25 @@ async fn connect(address: &str) -> Result<BeanstalkClient, String> {
     Ok(client)
 }
 
-async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, String> {
-    let client = connect(address).await?;
-    let stats = client
-        .stats()
-        .await
-        .map_err(|error| format!("Could not load server stats: {error}"))?;
-    let mut names = client
-        .list_tubes()
-        .await
-        .map_err(|error| format!("Could not list tubes: {error}"))?;
+async fn fetch_snapshot(address: &str) -> Result<ServerSnapshot, SnapshotError> {
+    let client = open_client(address).await.map_err(|error| SnapshotError {
+        summary: match error.kind() {
+            io::ErrorKind::ConnectionRefused => "Connection refused",
+            io::ErrorKind::TimedOut => "Connection timed out",
+            io::ErrorKind::NetworkUnreachable => "Network unreachable",
+            io::ErrorKind::HostUnreachable => "Host unreachable",
+            _ => "Connection failed",
+        },
+        details: format!("Could not connect: {error}"),
+    })?;
+    let stats = client.stats().await.map_err(|error| SnapshotError {
+        summary: "Could not load server stats",
+        details: format!("Could not load server stats: {error}"),
+    })?;
+    let mut names = client.list_tubes().await.map_err(|error| SnapshotError {
+        summary: "Could not list tubes",
+        details: format!("Could not list tubes: {error}"),
+    })?;
     names.sort_unstable();
 
     let mut tubes = Vec::with_capacity(names.len());
@@ -1004,7 +1050,9 @@ mod tests {
     fn times_out_when_server_stalls() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let result = snapshot(&listener.local_addr().unwrap().to_string());
-        assert!(matches!(result, Err(message) if message.contains("did not respond")));
+        let error = result.err().expect("a stalled request should fail");
+        assert_eq!(error.summary(), "Request timed out");
+        assert!(error.details().contains("did not respond"));
     }
 
     #[test]
@@ -1039,7 +1087,9 @@ mod tests {
         drop(listener);
 
         let result = snapshot(&address.to_string());
-        assert!(matches!(result, Err(message) if message.starts_with("Could not connect")));
+        let error = result.err().expect("a refused connection should fail");
+        assert_eq!(error.summary(), "Connection refused");
+        assert!(error.details().starts_with("Could not connect"));
         let lookup = lookup_job(&address.to_string(), 42);
         assert!(matches!(lookup, Err(message) if message.starts_with("Could not connect")));
     }

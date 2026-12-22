@@ -17,6 +17,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, IndexPath, Root, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        clipboard::Clipboard,
         input::{Input, InputEvent, InputState},
         scroll::ScrollableElement,
         select::{Select, SelectEvent, SelectItem, SelectState},
@@ -26,7 +27,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use server::{JobQueue, ServerSnapshot, TubeSnapshot};
+use server::{JobQueue, ServerSnapshot, SnapshotError, TubeSnapshot};
 
 const APP_ICON: &str = "app-icon.svg";
 
@@ -264,7 +265,8 @@ enum PeekState {
 struct Dashboard {
     address: String,
     snapshot: Option<ServerSnapshot>,
-    refresh_error: Option<String>,
+    refresh_error: Option<SnapshotError>,
+    error_details_open: bool,
     last_update: Option<SystemTime>,
     send_status: Option<String>,
     refreshing: bool,
@@ -384,6 +386,7 @@ impl Dashboard {
             address,
             snapshot: None,
             refresh_error: None,
+            error_details_open: false,
             last_update: None,
             send_status: None,
             refreshing: false,
@@ -531,9 +534,16 @@ impl Dashboard {
                         dashboard.snapshot = Some(snapshot);
                         dashboard.reorder(true, cx);
                         dashboard.refresh_error = None;
+                        dashboard.error_details_open = false;
                         dashboard.last_update = Some(SystemTime::now());
                     }
-                    Err(error) => dashboard.refresh_error = Some(error),
+                    Err(error) => {
+                        dashboard.refresh_error = Some(error);
+                        dashboard.reservation_opener = None;
+                        dashboard
+                            .lookup
+                            .update(cx, |lookup, _| lookup.set_results_visible(false));
+                    }
                 }
                 if std::mem::take(&mut dashboard.refresh_pending) {
                     dashboard.refresh(cx);
@@ -930,10 +940,9 @@ impl Dashboard {
         }));
         if self.matching.is_empty() {
             body = body
-                .child(match (&self.snapshot, &self.refresh_error) {
-                    (None, Some(_)) => "Could not load server. See Activity for the full error.",
-                    (None, None) => "Loading server stats and tubes…",
-                    (Some(snapshot), _) if snapshot.tubes.is_empty() => "No tubes",
+                .child(match &self.snapshot {
+                    None => "Loading server stats and tubes…",
+                    Some(snapshot) if snapshot.tubes.is_empty() => "No tubes",
                     _ => "No matches",
                 })
                 .when(
@@ -1521,6 +1530,31 @@ impl Render for Dashboard {
         let layout = panel_layout(viewport.width);
         let compact = layout == PanelLayout::Compact;
         let short = viewport.height < px(470.);
+        let dashboard = div()
+            .id(("dashboard", cx.entity_id()))
+            .track_focus(&self.dashboard_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_key_down(
+                cx.listener(move |dashboard, event: &KeyDownEvent, window, cx| {
+                    if compact
+                        && dashboard.refresh_error.is_none()
+                        && dashboard.compact_inspector
+                        && event.keystroke.key == "escape"
+                    {
+                        dashboard.back_to_tubes(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .child(self.server_header(short, viewport.width < px(640.), cx));
+        if let Some(error) = &self.refresh_error {
+            return dashboard
+                .child(self.connection_error(error, cx))
+                .child(self.reservation_bar(cx));
+        }
         let tube_width = match layout {
             PanelLayout::Compact => viewport.width,
             PanelLayout::Stacked => viewport.width * 0.44,
@@ -1667,22 +1701,7 @@ impl Render for Dashboard {
                 .child(inspector())
         };
 
-        div()
-            .id(("dashboard", cx.entity_id()))
-            .track_focus(&self.dashboard_focus)
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .on_key_down(
-                cx.listener(move |dashboard, event: &KeyDownEvent, window, cx| {
-                    if compact && dashboard.compact_inspector && event.keystroke.key == "escape" {
-                        dashboard.back_to_tubes(window, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .child(self.server_header(short, viewport.width < px(640.), cx))
+        dashboard
             .child(self.reservation_bar(cx))
             .children(
                 self.send_status
@@ -1698,6 +1717,7 @@ impl Dashboard {
         button("open-composer")
             .label("Send job")
             .track_focus(&self.send_focus)
+            .disabled(self.refresh_error.is_some())
             .on_click(cx.listener(move |dashboard, _, window, cx| {
                 dashboard.send_focus.focus(window, cx);
                 let owner = cx.weak_entity();
@@ -1722,6 +1742,64 @@ impl Dashboard {
             }))
     }
 
+    fn connection_error(&self, error: &SnapshotError, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("connection-error")
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_2()
+            .py_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_x_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(format!("Can’t connect to beanstalkd · {}", error.summary())),
+                    )
+                    .child(
+                        button("toggle-connection-details")
+                            .ghost()
+                            .small()
+                            .label(if self.error_details_open {
+                                "Hide error details"
+                            } else {
+                                "Show error details"
+                            })
+                            .on_click(cx.listener(|dashboard, _, _, cx| {
+                                dashboard.error_details_open = !dashboard.error_details_open;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.error_details_open, |panel| {
+                let details = error.details();
+                panel.child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .rounded_md()
+                        .bg(cx.theme().muted)
+                        .p_2()
+                        .child(div().min_w_0().flex_1().text_sm().child(details.to_owned()))
+                        .child(
+                            Clipboard::new("copy-connection-error")
+                                .small()
+                                .tooltip("Copy error details")
+                                .accessibility_label("Copy error details")
+                                .value(format!("{}\n{details}", self.address)),
+                        ),
+                )
+            })
+    }
+
     fn server_header(&self, short: bool, narrow: bool, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
         let totals = self.snapshot.as_ref().map(|snapshot| {
@@ -1735,15 +1813,15 @@ impl Dashboard {
         });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let has_activity = self.refresh_error.is_some()
-            || self.send_status.is_some()
+        let has_activity = self.send_status.is_some()
             || self.lookup.read(cx).write_status().is_some()
             || self.worker.read(cx).status().is_some()
             || self.tube_pause_status.is_some();
+        let offline = self.refresh_error.is_some();
         let updated = self.last_update.map(|time| {
             observation_age(
                 time,
-                if self.refresh_error.is_some() {
+                if offline {
                     "Stale · Updated"
                 } else {
                     "Updated"
@@ -1773,11 +1851,13 @@ impl Dashboard {
                     .child(
                         button("refresh")
                             .flex_shrink_0()
-                            .when(self.refreshing, |button| button.primary())
-                            .label(if self.refresh_error.is_some() {
-                                "Reconnect"
-                            } else {
-                                "Refresh"
+                            .w(px(84.))
+                            .disabled(self.refreshing)
+                            .label(match (offline, self.refreshing) {
+                                (true, true) => "Retrying…",
+                                (true, false) => "Retry",
+                                (false, true) => "Refreshing…",
+                                (false, false) => "Refresh",
                             })
                             .on_click(cx.listener(|dashboard, _, _, cx| {
                                 if !dashboard.refreshing {
@@ -1857,7 +1937,6 @@ impl Dashboard {
                         .flex_col()
                         .gap_2()
                         .child(dashboard.address.clone())
-                        .children(dashboard.refresh_error.iter().cloned())
                         .children(dashboard.send_status.iter().cloned())
                         .children(dashboard.lookup.read(cx).write_status().map(str::to_owned))
                         .children(dashboard.worker.read(cx).status())
