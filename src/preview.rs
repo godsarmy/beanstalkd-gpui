@@ -1,7 +1,7 @@
 use gpui_kit::{
     base::StyledExt,
     component::{
-        ActiveTheme, WindowExt, button::ButtonVariants, notification::Notification,
+        ActiveTheme, Sizable, button::ButtonVariants, clipboard::Clipboard,
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
@@ -136,20 +136,15 @@ impl Viewer {
                     })
                     .when(payload.text().is_some(), |row| {
                         row.child(
-                            crate::button("payload-copy")
-                                .ghost()
-                                .label("Copy original text")
-                                .on_click(move |_, window, cx| {
-                                    if let Some(text) = payload_to_copy.text() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            text.to_owned(),
-                                        ));
-                                        window.push_notification(
-                                            Notification::success("Copied original text"),
-                                            cx,
-                                        );
-                                    }
-                                }),
+                            div().ml_auto().child(
+                                Clipboard::new("payload-copy")
+                                    .small()
+                                    .tooltip("Copy original text")
+                                    .accessibility_label("Copy original text")
+                                    .value_fn(move |_, _| {
+                                        payload_to_copy.text().unwrap_or_default().to_owned().into()
+                                    }),
+                            ),
                         )
                     }),
             )
