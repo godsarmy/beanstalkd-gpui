@@ -590,12 +590,20 @@ pub(crate) fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) 
         .child(
             div()
                 .flex()
-                .items_start()
+                .items_center()
                 .gap_2()
                 .min_w_0()
                 .max_w_full()
                 .text_sm()
-                .child(div().flex_shrink_0().text_color(muted).child("Tube"))
+                .child(
+                    div()
+                        .id("job-tube-icon")
+                        .flex_shrink_0()
+                        .role(Role::Image)
+                        .aria_label("Tube")
+                        .tooltip(|window, cx| Tooltip::new("Tube").build(window, cx))
+                        .child(crate::tube_icon(cx)),
+                )
                 .child(div().min_w_0().child(tube.to_owned())),
         )
         .child(

@@ -15,7 +15,7 @@ use connections::Connections;
 use gpui_kit::{
     base::{Disableable, ElementExt, StyledExt},
     component::{
-        ActiveTheme, IndexPath, Root, Sizable, WindowExt,
+        ActiveTheme, Icon, IndexPath, Root, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         clipboard::Clipboard,
         input::{Input, InputEvent, InputState},
@@ -33,6 +33,12 @@ const APP_ICON: &str = "app-icon.svg";
 
 fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id).active(|style| style.opacity(0.60))
+}
+
+fn tube_icon(cx: &App) -> Icon {
+    Icon::from(assets::IconName::Layers)
+        .small()
+        .text_color(cx.theme().muted_foreground)
 }
 
 fn tube_section(title: &'static str, compact: bool) -> Div {
@@ -72,6 +78,8 @@ fn stat_tile(label: &'static str, value: String, short: bool, cx: &App) -> Div {
         )
 }
 
+assets::icon_assets!(TubeAssets, [Layers]);
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -81,11 +89,16 @@ impl AssetSource for AppAssets {
                 "../assets/app-icon.svg"
             ))));
         }
-        assets::Assets.load(path)
+        match TubeAssets.load(path)? {
+            Some(asset) => Ok(Some(asset)),
+            None => assets::Assets.load(path),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        assets::Assets.list(path)
+        let mut paths = assets::Assets.list(path)?;
+        paths.extend(TubeAssets.list(path)?);
+        Ok(paths)
     }
 }
 
@@ -855,6 +868,13 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_semibold()
+                            .child("Tubes"),
+                    )
                     .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
                     .child(div().text_sm().child(format!(
                             "{} of {}",
@@ -1085,12 +1105,15 @@ impl Dashboard {
                             .aria_label(name.clone())
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
                                     .min_w_0()
-                                    .truncate()
                                     .line_height(px(18.))
                                     .when(selected, |name| name.font_semibold())
                                     .when(columns, |name| name.flex_1())
-                                    .child(name.clone()),
+                                    .child(tube_icon(cx))
+                                    .child(div().min_w_0().truncate().child(name.clone())),
                             )
                             .when(columns, |row| {
                                 row.children(COUNT_LABELS.into_iter().enumerate().map(count_cell))
