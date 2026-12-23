@@ -478,7 +478,7 @@ impl JobLookup {
                     row.child(
                         button("lookup-delay")
                             .flex_shrink_0()
-                            .label("Delay job…")
+                            .label("Delay job")
                             .disabled(busy)
                             .on_click(cx.listener(move |lookup, _, window, cx| {
                                 let input =
@@ -504,7 +504,7 @@ impl JobLookup {
                 .child(
                     button("lookup-delete")
                         .flex_shrink_0()
-                        .label("Delete job…")
+                        .label("Delete job")
                         .disabled(busy)
                         .on_click(cx.listener(move |lookup, _, window, cx| {
                             lookup.confirm_delete(id, window, cx)
