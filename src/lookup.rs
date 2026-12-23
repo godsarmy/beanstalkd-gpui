@@ -442,6 +442,7 @@ impl JobLookup {
             .child(job_details(
                 stats,
                 card.details_open,
+                false,
                 button(("lookup-details", id)).on_click(cx.listener(move |lookup, _, _, cx| {
                     if let Some(card) = lookup.card_mut(id) {
                         card.details_open = !card.details_open;
@@ -624,29 +625,43 @@ pub(crate) fn job_metrics(stats: &mamenoki::JobStatistics, short: bool, cx: &App
         "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
         _ => None,
     };
-    div().flex().flex_wrap().gap_1().children(
+    job_metric_tiles(
         [
             Some(("Priority", stats.priority.to_string())),
             Some(("Age", format!("{} s", stats.age))),
             time_left,
         ]
         .into_iter()
-        .flatten()
-        .map(|(label, value)| {
+        .flatten(),
+        short,
+        cx,
+    )
+}
+
+fn job_metric_tiles(
+    metrics: impl IntoIterator<Item = (&'static str, String)>,
+    short: bool,
+    cx: &App,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .children(metrics.into_iter().map(|(label, value)| {
             crate::stat_tile(label, value, short, cx)
                 .flex_basis(rems(8.))
                 .flex_grow_1()
-        }),
-    )
+        }))
 }
 
 pub(crate) fn job_details(
     stats: &mamenoki::JobStatistics,
     open: bool,
+    short: bool,
     toggle: gpui_kit::component::button::Button,
     cx: &App,
 ) -> Div {
-    let muted = cx.theme().muted_foreground;
     div()
         .flex()
         .flex_col()
@@ -659,28 +674,19 @@ pub(crate) fn job_details(
                 .label(if open { "Hide details" } else { "Show details" }),
         )
         .when(open, |view| {
-            view.child(div().flex().flex_wrap().gap_4().children([
-                metric("Time to run", format!("{} s", stats.time_to_run), muted),
-                metric("Reserves", stats.reserves.to_string(), muted),
-                metric("Releases", stats.releases.to_string(), muted),
-                metric("Timeouts", stats.timeouts.to_string(), muted),
-                metric("Buries", stats.buries.to_string(), muted),
-                metric("Kicks", stats.kicks.to_string(), muted),
-            ]))
+            view.child(job_metric_tiles(
+                [
+                    ("Time to run", format!("{} s", stats.time_to_run)),
+                    ("Reserves", stats.reserves.to_string()),
+                    ("Releases", stats.releases.to_string()),
+                    ("Timeouts", stats.timeouts.to_string()),
+                    ("Buries", stats.buries.to_string()),
+                    ("Kicks", stats.kicks.to_string()),
+                ],
+                short,
+                cx,
+            ))
         })
-}
-
-fn metric(label: &'static str, value: String, muted: Hsla) -> Div {
-    div()
-        .flex_basis(relative(0.27))
-        .flex_grow_1()
-        .min_w(rems(5.5))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .text_sm()
-        .child(div().text_color(muted).child(label))
-        .child(div().font_semibold().child(value))
 }
 
 impl EventEmitter<JobsChanged> for JobLookup {}

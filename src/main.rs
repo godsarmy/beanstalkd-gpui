@@ -1526,6 +1526,7 @@ impl Dashboard {
                             .child(lookup::job_details(
                                 stats,
                                 self.peek_details_open,
+                                short,
                                 button("peek-details").on_click(cx.listener(|dashboard, _, _, cx| {
                                     dashboard.peek_details_open = !dashboard.peek_details_open;
                                     cx.notify();
