@@ -186,7 +186,7 @@ if command == "text" {
   }
   let matches = candidates.filter {
     panelContains($0.box.midX, clickPanel) && (
-      $0.text == match || (target == "Filter tubes" && $0.text.hasSuffix("ter tubes"))
+      $0.text == match || (target == "Filter by name" && $0.text.hasSuffix("ter by name"))
       || (target == "Find job by ID" && $0.text.hasSuffix("job by ID")))
   }
   let preferred = command == "click-first" ? matches.first

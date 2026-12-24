@@ -83,8 +83,7 @@ def desktop(helper, app_pid):
             .replace("server detsils", "server details")
             .replace("tirne to run", "time to run")
             .replace("connection narne", "connection name")
-            .replace("tertubes", "ter tubes")
-            .replace("ilter tubes", "filter tubes")
+            .replace("ilter by name", "filter by name")
             .splitlines()
         )
         return all(any(label.lower() in line for line in lines) for label in labels)
@@ -164,7 +163,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
     assert state(port, 1) == "reserved"
     click("Close")
     click("bravo")
-    click("Filter tubes")
+    click("Filter by name")
     ui("type", "bravo").check_returncode()
     eventually(
         lambda: visible("Manage reservation", "bravo") and not visible("default"),
@@ -316,7 +315,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     ui("bounds", "520", "732").check_returncode()
     eventually(lambda: visible("Back to tubes", "Look up"), "Compact results were lost on resize")
     click("Back to tubes")
-    eventually(lambda: visible("ter tubes", "Jobs") and not visible("Look up"), "Compact list did not restore its filter and Jobs shortcut")
+    eventually(lambda: visible("ter by name", "Jobs") and not visible("Look up"), "Compact list did not restore its filter and Jobs shortcut")
     click("Jobs", command="click-first")
     eventually(lambda: visible("Back to tubes", "Look up"), "Compact Jobs shortcut did not restore search and results")
     ui("key", "end").check_returncode()

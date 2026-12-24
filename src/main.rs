@@ -134,7 +134,7 @@ impl SelectItem for TubeSort {
 
     fn title(&self) -> SharedString {
         match self {
-            Self::Name => "Tube name (A–Z)",
+            Self::Name => "Name A–Z",
             Self::Ready(true) => "Most ready jobs",
             Self::Ready(false) => "Fewest ready jobs",
             Self::Buried(true) => "Most buried jobs",
@@ -338,7 +338,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tubes"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
         let subscription = cx.subscribe(&search, |dashboard, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 dashboard.reorder(false, cx);
@@ -853,10 +853,22 @@ impl Dashboard {
     fn tube_toolbar(
         &self,
         columns: bool,
+        stack_controls: bool,
         jobs_shortcut: Option<Button>,
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
+        let tube_count = self.snapshot.as_ref().map(|snapshot| {
+            let total = snapshot.tubes.len();
+            if self.search.read(cx).value().trim().is_empty() {
+                match total {
+                    1 => "1 tube".to_owned(),
+                    _ => format!("{total} tubes"),
+                }
+            } else {
+                format!("{} of {total} tubes", self.matching.len())
+            }
+        });
         div()
             .flex()
             .flex_col()
@@ -875,24 +887,25 @@ impl Dashboard {
                             .font_semibold()
                             .child("Tubes"),
                     )
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
-                    .child(div().text_sm().child(format!(
-                            "{} of {}",
-                            self.matching.len(),
-                            self.snapshot
-                                .as_ref()
-                                .map_or(0, |snapshot| snapshot.tubes.len())
-                        )))
-                    .children(jobs_shortcut),
+                    .children(
+                        tube_count.map(|count| div().text_sm().text_color(muted).child(count)),
+                    )
+                    .children(jobs_shortcut.map(|button| div().ml_auto().child(button))),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
                     .gap_2()
-                    .child(div().text_sm().text_color(muted).child("Sort by"))
+                    .when(stack_controls, |row| row.flex_col().items_stretch())
+                    .when(!stack_controls, |row| row.items_center())
                     .child(
-                        div().w(rems(10.)).child(
+                        div()
+                            .min_w_0()
+                            .when(!stack_controls, |filter| filter.flex_1())
+                            .child(Input::new(&self.search).small().cleanable(true)),
+                    )
+                    .child(
+                        div().w(rems(10.)).max_w_full().flex_shrink_0().child(
                             Select::new(&self.tube_sort)
                                 .small()
                                 .accessibility_label("Sort tubes by"),
@@ -1636,7 +1649,12 @@ impl Render for Dashboard {
             .on_click(cx.listener(|dashboard, index, _, cx| {
                 dashboard.show_inspector([Inspector::Tube, Inspector::Jobs][*index], cx);
             }));
-        let filter = self.tube_toolbar(columns, (compact && show_tube_list).then(jobs_tab), cx);
+        let filter = self.tube_toolbar(
+            columns,
+            tube_width < window.rem_size() * 24.,
+            (compact && show_tube_list).then(jobs_tab),
+            cx,
+        );
         let selected = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .tubes
@@ -2030,7 +2048,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(820.), px(700.)),
+                size(px(900.), px(700.)),
                 cx,
             ))),
             window_min_size: Some(size(px(520.), px(320.))),
