@@ -2018,13 +2018,20 @@ impl Dashboard {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
+        let mono_font = theme.mono_font_family.clone();
         let history_height = (height / 3.)
             .min((height - px(260.)).max(px(48.)))
             .min(px(200.));
-        let latest = self
-            .activity
-            .front()
-            .map_or("No activity yet", |(_, message)| message);
+        let status = self.activity.front().map(|(_, message)| {
+            if self.activity_open {
+                match self.activity.len() {
+                    1 => "1 activity".to_owned(),
+                    count => format!("{count} activities"),
+                }
+            } else {
+                message.clone()
+            }
+        });
 
         div()
             .flex()
@@ -2034,52 +2041,49 @@ impl Dashboard {
             .border_color(border)
             .when(self.activity_open, |footer| {
                 footer.child(
-                    div()
-                        .h(history_height)
-                        .flex()
-                        .flex_col()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(
-                            scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
-                                .child(
-                                    scroll_body(
-                                        ("activity-history", cx.entity_id()),
-                                        &self.activity_scroll,
-                                        &self.activity_focus,
-                                        cx,
-                                    )
-                                    .px_2()
-                                    .pr_4()
-                                    .text_sm()
-                                    .when(self.activity.is_empty(), |history| {
-                                        history.child(
-                                            div().py_1().text_color(muted).child("No activity yet"),
-                                        )
-                                    })
-                                    .children(
-                                        self.activity.iter().map(|(time, message)| {
-                                            let (hour, minute, second) = utc_clock(*time);
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .py_1()
-                                                .border_b_1()
-                                                .border_color(border)
-                                                .child(
-                                                    div().flex_shrink_0().text_color(muted).child(
-                                                        format!(
-                                                            "{hour:02}:{minute:02}:{second:02} UTC"
-                                                        ),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div().min_w_0().flex_1().child(message.clone()),
-                                                )
-                                        }),
-                                    ),
+                    div().h(history_height).flex().flex_col().child(
+                        scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
+                            .child(
+                                scroll_body(
+                                    ("activity-history", cx.entity_id()),
+                                    &self.activity_scroll,
+                                    &self.activity_focus,
+                                    cx,
+                                )
+                                .px_2()
+                                .pr_4()
+                                .py_1()
+                                .text_sm()
+                                .line_height(rems(1.25))
+                                .children(
+                                    self.activity.iter().map(|(time, message)| {
+                                        let (hour, minute, second) = utc_clock(*time);
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .py_0p5()
+                                            .child(
+                                                div()
+                                                    .w(rems(7.))
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .font_family(mono_font.clone())
+                                                    .text_color(muted)
+                                                    .child(format!(
+                                                        "{hour:02}:{minute:02}:{second:02} UTC"
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .whitespace_normal()
+                                                    .child(message.clone()),
+                                            )
+                                    }),
                                 ),
-                        ),
+                            ),
+                    ),
                 )
             })
             .child(
@@ -2095,17 +2099,24 @@ impl Dashboard {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(latest.to_owned()),
+                            .when(self.activity_open, |status| status.text_color(muted))
+                            .children(status),
                     )
                     .child(
                         button("server-activity")
                             .ghost()
                             .small()
                             .flex_shrink_0()
-                            .label(if self.activity_open {
+                            .label("Activity")
+                            .icon(if self.activity_open {
+                                assets::IconName::ChevronDown
+                            } else {
+                                assets::IconName::ChevronUp
+                            })
+                            .accessibility_label(if self.activity_open {
                                 "Hide activity"
                             } else {
-                                "Activity"
+                                "Show activity"
                             })
                             .track_focus(&self.activity_button_focus)
                             .tab_stop(true)
