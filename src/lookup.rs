@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    button,
+    ActivityResult, button,
     jobs::JobsChanged,
     preview,
     server::{self, JobDetails},
@@ -106,7 +106,6 @@ pub struct JobLookup {
     input: Entity<InputState>,
     cards: Vec<JobCard>,
     status: String,
-    write_status: Option<String>,
     pending: Option<(u64, Option<Action>)>,
     task: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -133,7 +132,6 @@ impl JobLookup {
             input,
             cards: Vec::new(),
             status: String::new(),
-            write_status: None,
             pending: None,
             task: None,
             scroll: ScrollHandle::new(),
@@ -327,9 +325,17 @@ impl JobLookup {
                 let deleted = matches!(action, Some(Action::Delete))
                     && outcome.as_ref().is_some_and(Result::is_ok);
                 if let Some(outcome) = outcome {
-                    lookup.write_status = Some(match outcome {
+                    let message = match outcome {
                         Ok(message) | Err(message) => message,
-                    });
+                    };
+                    cx.emit(ActivityResult(message));
+                } else {
+                    let message = match &result {
+                        Ok(Some(job)) => format!("Found job #{id} in tube “{}”.", job.stats.tube),
+                        Ok(None) => format!("Job #{id} was not found."),
+                        Err(error) => format!("Couldn’t look up job #{id}. {error}"),
+                    };
+                    cx.emit(ActivityResult(message));
                 }
                 match result {
                     Ok(Some(job)) => {
@@ -690,12 +696,9 @@ pub(crate) fn job_details(
 }
 
 impl EventEmitter<JobsChanged> for JobLookup {}
+impl EventEmitter<ActivityResult> for JobLookup {}
 
 impl JobLookup {
-    pub fn write_status(&self) -> Option<&str> {
-        self.write_status.as_deref()
-    }
-
     pub fn focus_results(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
@@ -727,11 +730,6 @@ impl JobLookup {
                                 lookup.input.read(cx).focus_handle(cx).focus(window, cx);
                             })),
                     ),
-            )
-            .children(
-                self.write_status
-                    .as_ref()
-                    .map(|message| div().text_sm().truncate().child(message.clone())),
             )
             .when(!self.status.is_empty(), |view| {
                 view.child(div().text_sm().child(self.status.clone()))

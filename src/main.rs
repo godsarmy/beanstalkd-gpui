@@ -7,7 +7,7 @@ mod server;
 
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -281,13 +281,19 @@ enum ConnectionStatus {
     Offline,
 }
 
+struct ActivityResult(String);
+
 struct Dashboard {
     address: String,
     snapshot: Option<ServerSnapshot>,
     refresh_error: Option<SnapshotError>,
     error_details_open: bool,
     last_update: Option<SystemTime>,
-    send_status: Option<String>,
+    activity: VecDeque<(SystemTime, String)>,
+    activity_open: bool,
+    activity_scroll: ScrollHandle,
+    activity_focus: FocusHandle,
+    activity_button_focus: FocusHandle,
     refreshing: bool,
     refresh_pending: bool,
     poll_task: Option<Task<()>>,
@@ -328,7 +334,7 @@ struct Dashboard {
     peek_task: Option<Task<()>>,
     _search_subscription: Subscription,
     _sort_subscription: Subscription,
-    _jobs_subscriptions: [Subscription; 4],
+    _jobs_subscriptions: [Subscription; 6],
 }
 
 impl Dashboard {
@@ -397,6 +403,12 @@ impl Dashboard {
                 cx.notify();
             }),
             cx.observe(&lookup, |_, _, cx| cx.notify()),
+            cx.subscribe(&worker, |dashboard, _, result: &ActivityResult, cx| {
+                dashboard.record_activity(result.0.clone(), cx);
+            }),
+            cx.subscribe(&lookup, |dashboard, _, result: &ActivityResult, cx| {
+                dashboard.record_activity(result.0.clone(), cx);
+            }),
             cx.subscribe(&lookup, |dashboard, _, _: &jobs::JobsChanged, cx| {
                 dashboard.request_refresh(cx)
             }),
@@ -407,7 +419,11 @@ impl Dashboard {
             refresh_error: None,
             error_details_open: false,
             last_update: None,
-            send_status: None,
+            activity: VecDeque::new(),
+            activity_open: false,
+            activity_scroll: ScrollHandle::new(),
+            activity_focus: cx.focus_handle(),
+            activity_button_focus: cx.focus_handle(),
             refreshing: false,
             refresh_pending: false,
             poll_task: None,
@@ -449,7 +465,7 @@ impl Dashboard {
             _sort_subscription: sort_subscription,
             _jobs_subscriptions: jobs_subscriptions,
         };
-        dashboard.refresh(cx);
+        dashboard.refresh(false, cx);
         dashboard
     }
 
@@ -480,7 +496,7 @@ impl Dashboard {
                 loop {
                     cx.background_executor().timer(interval).await;
                     if dashboard
-                        .update(cx, |dashboard, cx| dashboard.refresh(cx))
+                        .update(cx, |dashboard, cx| dashboard.refresh(false, cx))
                         .is_err()
                     {
                         break;
@@ -503,11 +519,11 @@ impl Dashboard {
         if self.refreshing {
             self.refresh_pending = true;
         } else {
-            self.refresh(cx);
+            self.refresh(false, cx);
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.refreshing {
             return;
         }
@@ -555,8 +571,17 @@ impl Dashboard {
                         dashboard.refresh_error = None;
                         dashboard.error_details_open = false;
                         dashboard.last_update = Some(SystemTime::now());
+                        if manual {
+                            dashboard.record_activity("Refreshed server stats.".into(), cx);
+                        }
                     }
                     Err(error) => {
+                        if manual || dashboard.refresh_error.is_none() {
+                            dashboard.record_activity(
+                                format!("Couldn’t refresh server stats. {}", error.summary()),
+                                cx,
+                            );
+                        }
                         dashboard.refresh_error = Some(error);
                         dashboard.reservation_opener = None;
                         dashboard
@@ -565,7 +590,7 @@ impl Dashboard {
                     }
                 }
                 if std::mem::take(&mut dashboard.refresh_pending) {
-                    dashboard.refresh(cx);
+                    dashboard.refresh(false, cx);
                 }
                 cx.notify();
             });
@@ -746,12 +771,16 @@ impl Dashboard {
                         worker.clear_reservation_status(&tube);
                     });
                 }
-                let message = match result {
-                    Ok(()) if resume => Some(format!("Resumed {tube}.")),
-                    Ok(()) => None,
-                    Err(error) => Some(format!("{error} Target: {tube} on {}.", dashboard.address)),
+                let message = match &result {
+                    Ok(()) if resume => format!("Resumed tube “{tube}”."),
+                    Ok(()) => format!("Paused tube “{tube}” for {seconds} seconds."),
+                    Err(error) => {
+                        format!("{error} Target: tube “{tube}” on {}.", dashboard.address)
+                    }
                 };
-                dashboard.tube_pause_status = message.map(|message| (tube, message));
+                dashboard.tube_pause_status =
+                    (resume || result.is_err()).then(|| (tube, message.clone()));
+                dashboard.record_activity(message, cx);
                 dashboard.request_refresh(cx);
                 cx.notify();
             });
@@ -785,8 +814,15 @@ impl Dashboard {
                 .map(|job| job.id);
             if dashboard
                 .update(cx, |dashboard, cx| {
+                    let message = match &result {
+                        Ok(Some(job)) => format!("Peeked at job #{} in tube “{tube}”.", job.id),
+                        Ok(None) => {
+                            format!("No {} job to peek at in tube “{tube}”.", queue.name())
+                        }
+                        Err(error) => format!("Couldn’t peek at tube “{tube}”. {error}"),
+                    };
                     dashboard.peek = PeekState::Finished(queue, result, SystemTime::now());
-                    cx.notify();
+                    dashboard.record_activity(message, cx);
                 })
                 .is_err()
             {
@@ -992,9 +1028,7 @@ impl Dashboard {
                                 .label("Reconnect")
                                 .disabled(self.refreshing)
                                 .on_click(
-                                    cx.listener(|dashboard, _, _, cx| {
-                                        dashboard.request_refresh(cx)
-                                    }),
+                                    cx.listener(|dashboard, _, _, cx| dashboard.refresh(true, cx)),
                                 ),
                         )
                     },
@@ -1582,10 +1616,17 @@ impl Render for Dashboard {
             .gap_1()
             .on_key_down(
                 cx.listener(move |dashboard, event: &KeyDownEvent, window, cx| {
-                    if compact
+                    if event.keystroke.key != "escape" {
+                        return;
+                    }
+                    if dashboard.activity_open {
+                        dashboard.activity_open = false;
+                        dashboard.activity_button_focus.focus(window, cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if compact
                         && dashboard.refresh_error.is_none()
                         && dashboard.compact_inspector
-                        && event.keystroke.key == "escape"
                     {
                         dashboard.back_to_tubes(window, cx);
                         cx.stop_propagation();
@@ -1593,10 +1634,12 @@ impl Render for Dashboard {
                 }),
             )
             .child(self.server_header(short, viewport.width < px(640.), cx));
+        let activity = self.activity_footer(viewport.height, cx);
         if let Some(error) = &self.refresh_error {
             return dashboard
-                .child(self.connection_error(error, cx))
-                .child(self.reservation_bar(cx));
+                .child(self.connection_error(error, cx).flex_1())
+                .child(self.reservation_bar(cx))
+                .child(activity);
         }
         let tube_width = match layout {
             PanelLayout::Compact => viewport.width,
@@ -1715,7 +1758,7 @@ impl Render for Dashboard {
                 .children(tube_header)
                 .children(inspector_body)
         };
-        let workspace = div().flex_1().min_h_0().min_w_0().flex();
+        let workspace = div().flex_1().min_h_0().min_w_0().overflow_hidden().flex();
         let workspace = if compact {
             workspace
                 .flex_col()
@@ -1751,12 +1794,8 @@ impl Render for Dashboard {
 
         dashboard
             .child(self.reservation_bar(cx))
-            .children(
-                self.send_status
-                    .as_ref()
-                    .map(|status| div().px_2().text_sm().truncate().child(status.clone())),
-            )
             .child(workspace)
+            .child(activity)
     }
 }
 
@@ -1779,11 +1818,10 @@ impl Dashboard {
                     cx,
                     move |cx, success, status| {
                         let _ = owner.update(cx, |dashboard, cx| {
-                            dashboard.send_status = Some(status);
+                            dashboard.record_activity(status, cx);
                             if success {
                                 dashboard.request_refresh(cx);
                             }
-                            cx.notify();
                         });
                     },
                 );
@@ -1872,22 +1910,10 @@ impl Dashboard {
                 },
             )
         });
-        let actions = div()
-            .flex()
+        let actions = self
+            .send_button(cx)
             .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .child(self.send_button(cx).when(narrow, |button| button.small()))
-            .child(
-                button("server-activity")
-                    .ghost()
-                    .when(narrow, |button| button.small())
-                    .label("Activity")
-                    .disabled(!self.has_activity(cx))
-                    .on_click(cx.listener(|dashboard, _, window, cx| {
-                        dashboard.open_activity(window, cx);
-                    })),
-            );
+            .when(narrow, |button| button.small());
         let (top_actions, lower_actions) = if narrow {
             (None, Some(actions.ml_auto()))
         } else {
@@ -1928,9 +1954,7 @@ impl Dashboard {
                                 (false, false) => "Refresh",
                             })
                             .on_click(cx.listener(|dashboard, _, _, cx| {
-                                if !dashboard.refreshing {
-                                    dashboard.request_refresh(cx);
-                                }
+                                dashboard.refresh(true, cx);
                             })),
                     )
                     .children(top_actions),
@@ -1984,53 +2008,119 @@ impl Dashboard {
             )
     }
 
-    fn has_activity(&self, cx: &App) -> bool {
-        self.send_status.is_some()
-            || self.lookup.read(cx).write_status().is_some()
-            || self.worker.read(cx).status().is_some()
-            || self.tube_pause_status.is_some()
+    fn record_activity(&mut self, message: String, cx: &mut Context<Self>) {
+        self.activity.push_front((SystemTime::now(), message));
+        self.activity.truncate(100);
+        cx.notify();
     }
 
-    fn open_activity(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let details = owner
-                .update(cx, |dashboard, cx| {
+    fn activity_footer(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let history_height = (height / 3.)
+            .min((height - px(260.)).max(px(48.)))
+            .min(px(200.));
+        let latest = self
+            .activity
+            .front()
+            .map_or("No activity yet", |(_, message)| message);
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(border)
+            .when(self.activity_open, |footer| {
+                footer.child(
                     div()
+                        .h(history_height)
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .child(dashboard.address.clone())
-                        .children(dashboard.send_status.iter().cloned())
-                        .children(dashboard.lookup.read(cx).write_status().map(str::to_owned))
-                        .children(dashboard.worker.read(cx).status())
-                        .children(
-                            dashboard
-                                .tube_pause_status
-                                .as_ref()
-                                .map(|(_, status)| status.clone()),
-                        )
-                })
-                .ok();
-            dialog
-                .title("Server activity")
-                .centered()
-                .width(px(460.))
-                .child(
-                    div()
-                        .id("server-details-body")
-                        .max_h(window.viewport_size().height - px(155.))
-                        .overflow_y_scroll()
-                        .children(details),
+                        .border_b_1()
+                        .border_color(border)
+                        .child(
+                            scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
+                                .child(
+                                    scroll_body(
+                                        ("activity-history", cx.entity_id()),
+                                        &self.activity_scroll,
+                                        &self.activity_focus,
+                                        cx,
+                                    )
+                                    .px_2()
+                                    .pr_4()
+                                    .text_sm()
+                                    .when(self.activity.is_empty(), |history| {
+                                        history.child(
+                                            div().py_1().text_color(muted).child("No activity yet"),
+                                        )
+                                    })
+                                    .children(
+                                        self.activity.iter().map(|(time, message)| {
+                                            let (hour, minute, second) = utc_clock(*time);
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .py_1()
+                                                .border_b_1()
+                                                .border_color(border)
+                                                .child(
+                                                    div().flex_shrink_0().text_color(muted).child(
+                                                        format!(
+                                                            "{hour:02}:{minute:02}:{second:02} UTC"
+                                                        ),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div().min_w_0().flex_1().child(message.clone()),
+                                                )
+                                        }),
+                                    ),
+                                ),
+                        ),
                 )
-                .footer(
-                    div().flex().justify_end().child(
-                        button("server-details-close")
-                            .label("Close")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(latest.to_owned()),
+                    )
+                    .child(
+                        button("server-activity")
+                            .ghost()
+                            .small()
+                            .flex_shrink_0()
+                            .label(if self.activity_open {
+                                "Hide activity"
+                            } else {
+                                "Activity"
+                            })
+                            .track_focus(&self.activity_button_focus)
+                            .tab_stop(true)
+                            .on_click(cx.listener(|dashboard, _, window, cx| {
+                                dashboard.activity_open = !dashboard.activity_open;
+                                if dashboard.activity_open {
+                                    dashboard.activity_scroll.set_offset(point(px(0.), px(0.)));
+                                    dashboard.activity_focus.focus(window, cx);
+                                } else {
+                                    dashboard.activity_button_focus.focus(window, cx);
+                                }
+                                cx.notify();
+                            })),
                     ),
-                )
-        });
+            )
     }
 }
 

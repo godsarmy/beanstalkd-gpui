@@ -320,7 +320,7 @@ pub fn send(
         };
         match mutation(client.put_with_config(payload, config)).await {
             Ok(reply) => Ok(format!(
-                "Sent job #{} to {tube}.",
+                "Sent job #{} to tube “{tube}”.",
                 reply.trim().trim_start_matches("INSERTED ")
             )),
             Err(error) if error.starts_with("Server replied: BURIED ") => {
@@ -836,7 +836,10 @@ mod tests {
         let sent = send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
         let reserved_id = reserved.job.id;
-        assert_eq!(sent, format!("Sent job #{reserved_id} to action-test."));
+        assert_eq!(
+            sent,
+            format!("Sent job #{reserved_id} to tube “action-test”.")
+        );
         assert_eq!(
             reserved.job.payload.text(),
             Some("{\"source\":\"integration\"}")

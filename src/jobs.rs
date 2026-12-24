@@ -7,7 +7,6 @@ use gpui_kit::{
         button::ButtonVariants,
         dialog::DialogId,
         input::{Input, InputState, Textarea, TextareaState},
-        notification::Notification,
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
@@ -15,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    button, preview,
+    ActivityResult, button, preview,
     server::{self, Reservation, SendOptions},
 };
 
@@ -250,11 +249,10 @@ impl Composer {
             let result = work.await;
             let _ = composer.update_in(cx, |composer, window, cx| match result {
                 Ok(message) => {
-                    (composer.on_change)(cx, true, message.clone());
+                    (composer.on_change)(cx, true, message);
                     if let Some(id) = composer.dialog_id {
                         window.close_dialog_by_id(id, cx);
                     }
-                    window.push_notification(Notification::success(message), cx);
                 }
                 Err(error) => {
                     composer.busy = false;
@@ -406,6 +404,7 @@ pub struct Worker {
 }
 
 impl EventEmitter<JobsChanged> for Worker {}
+impl EventEmitter<ActivityResult> for Worker {}
 
 impl Worker {
     pub fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -593,7 +592,9 @@ impl Worker {
             }
             let _ = worker.update(cx, |worker, cx| {
                 worker.reservation = None;
-                worker.status = Some(format!("Reservation for job #{id} expired."));
+                let message = format!("Reservation for job #{id} expired.");
+                worker.status = Some(message.clone());
+                cx.emit(ActivityResult(message));
                 cx.emit(JobsChanged);
                 cx.notify();
             });
@@ -615,11 +616,18 @@ impl Worker {
                 worker.busy = false;
                 worker.status = match result {
                     Ok(WorkerResult::Consumed(reservation)) => {
+                        cx.emit(ActivityResult(format!(
+                            "Reserved job #{} in tube “{}”.",
+                            reservation.job.id, reservation.tube
+                        )));
                         worker.tube = None;
                         worker.hold_reservation(reservation, cx);
                         None
                     }
-                    Ok(WorkerResult::Message(message)) | Err(message) => Some(message),
+                    Ok(WorkerResult::Message(message)) | Err(message) => {
+                        cx.emit(ActivityResult(message.clone()));
+                        Some(message)
+                    }
                 };
                 cx.emit(JobsChanged);
                 cx.notify();
