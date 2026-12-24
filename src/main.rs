@@ -1103,10 +1103,9 @@ impl Dashboard {
                                                 |value| value.text_xs(),
                                             )
                                             .when(active, |value| value.font_bold())
-                                            .when(
-                                                value.is_none_or(|count| count == 0) && !active,
-                                                |value| value.text_color(muted),
-                                            )
+                                            .when(value.is_none() && !active, |value| {
+                                                value.text_color(muted)
+                                            })
                                             .child(value.map_or_else(
                                                 || "—".into(),
                                                 |count| count.to_string(),
