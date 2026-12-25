@@ -752,7 +752,7 @@ fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div
         .small()
         .text_xs()
         .when(state == "reserved", |badge| {
-            badge.text_color(cx.theme().info)
+            badge.text_color(crate::reserved_status_color(cx))
         });
     let state = match state {
         "ready" => "Ready",

@@ -1466,6 +1466,15 @@ enum TimestampPrecision {
     Seconds,
 }
 
+fn reserved_status_color(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.blue
+    } else {
+        gpui_kit::component::ColorName::Blue.scale(700)
+    }
+}
+
 fn format_timestamp(
     time: SystemTime,
     local_zone: Option<&jiff::tz::TimeZone>,
@@ -1721,6 +1730,7 @@ impl Dashboard {
                         div()
                             .text_sm()
                             .font_semibold()
+                            .text_color(cx.theme().red)
                             .child(format!("Can’t connect to beanstalkd · {}", error.summary())),
                     )
                     .child(

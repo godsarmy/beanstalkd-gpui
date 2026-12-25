@@ -801,7 +801,7 @@ impl Render for Connections {
                                             theme.muted_foreground,
                                         ),
                                         ConnectionStatus::Offline => {
-                                            ("Offline", assets::IconName::CircleX, theme.danger)
+                                            ("Offline", assets::IconName::CircleX, theme.red)
                                         }
                                     };
                                 let status_label = format!("{} · {status}", tab.name);
@@ -831,7 +831,11 @@ impl Render for Connections {
                                             )),
                                     )
                                     .children(reservation.map(|id| {
-                                        div().px_1().text_sm().child(format!("Reserved #{id}"))
+                                        div()
+                                            .px_1()
+                                            .text_sm()
+                                            .text_color(crate::reserved_status_color(cx))
+                                            .child(format!("Reserved #{id}"))
                                     }))
                                     .child(
                                         button(("tab-actions", id))
