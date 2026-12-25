@@ -1299,8 +1299,8 @@ impl Dashboard {
                             .when(short, |button| button.small())
                             .label("Reserve next")
                             .disabled(!can_reserve)
-                            .on_click(cx.listener(move |dashboard, _, window, cx| {
-                                dashboard.confirm_reservation(name.clone(), window, cx);
+                            .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                dashboard.reserve_next(name.clone(), cx);
                             })),
                     )
                     .child(
@@ -1427,33 +1427,14 @@ impl Dashboard {
         )
     }
 
-    fn confirm_reservation(&self, tube: String, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.weak_entity();
-        let guard = owner.clone();
-        let target = tube.clone();
-        jobs::confirm(
-            window,
-            cx,
-            ("Reserve next ready job", "Reserve"),
-            format!("Tube: {tube}. The job is temporarily unavailable to other workers."),
-            false,
-            move |cx| {
-                guard.upgrade().is_some_and(|dashboard| {
-                    let dashboard = dashboard.read(cx);
-                    dashboard.selected_tube.as_deref() == Some(&target)
-                        && dashboard.can_reserve(&target, cx)
-                })
-            },
-            move |cx| {
-                let _ = owner.update(cx, |dashboard, cx| {
-                    dashboard.reservation_opener = Some(tube.clone());
-                    dashboard
-                        .worker
-                        .update(cx, |worker, cx| worker.consume(tube.clone(), cx));
-                    cx.notify();
-                });
-            },
-        );
+    fn reserve_next(&mut self, tube: String, cx: &mut Context<Self>) {
+        if self.selected_tube.as_deref() != Some(&tube) || !self.can_reserve(&tube, cx) {
+            return;
+        }
+        self.reservation_opener = Some(tube.clone());
+        self.worker
+            .update(cx, |worker, cx| worker.consume(tube, cx));
+        cx.notify();
     }
 
     fn open_tube_action(

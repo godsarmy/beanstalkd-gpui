@@ -284,7 +284,7 @@ impl Connections {
             crate::jobs::confirm(
                 window,
                 cx,
-                ("Close tab", "Close tab"),
+                "Close tab",
                 format!("Close {}? {warning}", tab.name),
                 false,
                 |_| true,

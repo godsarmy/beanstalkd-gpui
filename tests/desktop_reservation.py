@@ -111,17 +111,11 @@ def desktop(helper, app_pid):
 def exercise(helper, app_pid, port, *, expiry=False):
     ui, visible, click = desktop(helper, app_pid)
 
-    def reserve():
-        click("Reserve next")
-        eventually(lambda: visible("temporarily unavailable", "Cancel"), "Reservation confirmation did not open")
-        time.sleep(0.4)
-        click("Reserve", command="click-last")
-
     eventually(lambda: ui("activate").returncode == 0, "Could not activate the test window")
     eventually(lambda: visible("alpha", "bravo"), "Test tubes did not appear")
     if expiry:
         click("bravo")
-        reserve()
+        click("Reserve next")
         eventually(lambda: state(port, 2) == "reserved", "Job #2 was not reserved")
         eventually(lambda: visible("Close"), "Reservation dialog did not appear")
         time.sleep(0.4)
@@ -136,7 +130,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
             lambda: visible("expired") and not visible("Manage reservation"),
             "Expired reservation indicator did not clear",
         )
-        reserve()
+        click("Reserve next")
         eventually(lambda: state(port, 2) == "reserved", "Could not reserve after expiry")
         return
 
@@ -152,13 +146,13 @@ def exercise(helper, app_pid, port, *, expiry=False):
             assert stream.readline() == b"WATCHING 1\r\n"
             assert stream.readline() == b"RESERVED 1 4\r\n"
     eventually(lambda: state(port, 1) == "ready", "Separate worker did not release the job")
-    reserve()
+    click("Reserve next")
     eventually(lambda: state(port, 1) == "reserved", "Job #1 was not reserved")
     eventually(lambda: visible("Defer", "Bury job", "Close"), "Reservation controls did not appear")
     click("Release")
     eventually(lambda: state(port, 1) == "ready", "Release did not return job #1 to Ready")
     eventually(lambda: not visible("Manage reservation"), "Release left the reservation dialog open")
-    reserve()
+    click("Reserve next")
     eventually(lambda: visible("Defer", "Bury job", "Close"), "Reservation controls did not reappear")
     time.sleep(0.4)
     click("Delete job")
