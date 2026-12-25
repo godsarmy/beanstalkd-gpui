@@ -301,7 +301,6 @@ struct Dashboard {
     row_focus: FocusHandle,
     dashboard_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
-    manage_focus: FocusHandle,
     send_focus: FocusHandle,
     focused_tube: Option<String>,
     tube_expanded: bool,
@@ -318,10 +317,9 @@ struct Dashboard {
     pause_clock: Option<Task<()>>,
     tube_pause_status: Option<(String, String)>,
     active: bool,
-    reservation_opener: Option<String>,
     _search_subscription: Subscription,
     _sort_subscription: Subscription,
-    _jobs_subscriptions: [Subscription; 7],
+    _jobs_subscriptions: [Subscription; 9],
 }
 
 impl Dashboard {
@@ -360,33 +358,41 @@ impl Dashboard {
                 cx.notify();
             },
         );
-        let lookup = cx.new(|cx| lookup::JobLookup::new(address.clone(), window, cx));
         let worker = cx.new(|cx| jobs::Worker::new(address.clone(), window, cx));
+        let lookup =
+            cx.new(|cx| lookup::JobLookup::new(address.clone(), worker.clone(), window, cx));
         let pause_seconds = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Seconds");
             input.set_value("60", window, cx);
             input
         });
         let jobs_subscriptions = [
+            cx.subscribe(&worker, |dashboard, _, _: &jobs::JobsChanged, cx| {
+                dashboard.request_refresh(cx);
+            }),
             cx.subscribe_in(
                 &worker,
                 window,
-                |dashboard, _, _: &jobs::JobsChanged, window, cx| {
-                    dashboard.request_refresh(cx);
-                    if let Some(tube) = dashboard.reservation_opener.take()
-                        && dashboard.active
-                        && dashboard.selected_tube.as_deref() == Some(&tube)
-                        && dashboard.worker.read(cx).reserved_job_id().is_some()
-                        && !window.has_active_dialog(cx)
-                    {
-                        jobs::manage_reservation(&dashboard.worker, window, cx);
+                |dashboard, _, event: &jobs::JobReserved, window, cx| {
+                    dashboard.lookup.update(cx, |lookup, cx| {
+                        lookup.show_reserved(event.0.clone(), cx);
+                    });
+                    if dashboard.active {
+                        dashboard.reveal_reserved_job(event.0.stats.id, window, cx);
                     }
                     cx.notify();
                 },
             ),
+            cx.subscribe(
+                &worker,
+                |dashboard, _, event: &jobs::ReservationEnded, cx| {
+                    dashboard
+                        .lookup
+                        .update(cx, |lookup, cx| lookup.reservation_ended(event.0, cx));
+                },
+            ),
             cx.subscribe(&lookup, |dashboard, _, _: &lookup::Submitted, cx| {
                 dashboard.compact_inspector = true;
-                dashboard.reservation_opener = None;
                 cx.notify();
             }),
             cx.observe(&lookup, |_, _, cx| cx.notify()),
@@ -426,7 +432,6 @@ impl Dashboard {
             row_focus: cx.focus_handle(),
             dashboard_focus: cx.focus_handle(),
             previous_focus: None,
-            manage_focus: cx.focus_handle(),
             send_focus: cx.focus_handle(),
             focused_tube: None,
             tube_expanded: false,
@@ -442,7 +447,6 @@ impl Dashboard {
             pause_clock: None,
             tube_pause_status: None,
             active: true,
-            reservation_opener: None,
             _search_subscription: subscription,
             _sort_subscription: sort_subscription,
             _jobs_subscriptions: jobs_subscriptions,
@@ -570,7 +574,6 @@ impl Dashboard {
                             );
                         }
                         dashboard.refresh_error = Some(error);
-                        dashboard.reservation_opener = None;
                         dashboard
                             .lookup
                             .update(cx, |lookup, _| lookup.set_results_visible(false));
@@ -621,7 +624,6 @@ impl Dashboard {
 
     fn select_tube(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_tube.as_deref() != Some(name) {
-            self.reservation_opener = None;
             self.selected_tube = Some(name.to_owned());
             self.tube_notice = None;
         }
@@ -652,14 +654,12 @@ impl Dashboard {
             self.previous_focus = window.focused(cx);
         }
         self.active = false;
-        self.reservation_opener = None;
         self.lookup
             .update(cx, |lookup, _| lookup.set_results_visible(false));
     }
 
     fn back_to_tubes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.compact_inspector = false;
-        self.reservation_opener = None;
         self.lookup
             .update(cx, |lookup, _| lookup.set_results_visible(false));
         self.row_focus.focus(window, cx);
@@ -1158,11 +1158,6 @@ impl Dashboard {
         let pause_left = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
         let paused = pause_left > 0;
         let busy = self.tube_pause_task.is_some();
-        let manages_reservation = self
-            .worker
-            .read(cx)
-            .summary()
-            .is_some_and(|summary| summary.tube == tube.name);
         let can_reserve = self.can_reserve(&tube.name, cx);
         let name = tube.name.clone();
         let muted = cx.theme().muted_foreground;
@@ -1211,23 +1206,10 @@ impl Dashboard {
                     .child(
                         button("reserve-ready-job")
                             .when(short, |button| button.small())
-                            .label(if manages_reservation {
-                                "Manage reserved job"
-                            } else {
-                                "Reserve next"
-                            })
-                            .disabled(!manages_reservation && !can_reserve)
-                            .on_click(cx.listener(move |dashboard, _, window, cx| {
-                                if dashboard
-                                    .worker
-                                    .read(cx)
-                                    .summary()
-                                    .is_some_and(|summary| summary.tube == name)
-                                {
-                                    jobs::manage_reservation(&dashboard.worker, window, cx);
-                                } else {
-                                    dashboard.reserve_next(name.clone(), cx);
-                                }
+                            .label("Reserve next")
+                            .disabled(!can_reserve)
+                            .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                dashboard.reserve_next(name.clone(), cx);
                             })),
                     )
                     .child(
@@ -1348,11 +1330,21 @@ impl Dashboard {
         )
     }
 
+    fn reveal_reserved_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.compact_inspector = true;
+        self.lookup.update(cx, |lookup, cx| {
+            lookup.scroll_to_job(id);
+            if !window.has_active_dialog(cx) {
+                lookup.focus_results(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
     fn reserve_next(&mut self, tube: String, cx: &mut Context<Self>) {
         if self.selected_tube.as_deref() != Some(&tube) || !self.can_reserve(&tube, cx) {
             return;
         }
-        self.reservation_opener = Some(tube.clone());
         self.worker
             .update(cx, |worker, cx| worker.consume(tube, cx));
         cx.notify();
@@ -1522,10 +1514,14 @@ impl Render for Dashboard {
                 }),
             )
             .child(self.server_header(short, viewport.width < px(640.), cx));
-        if let Some(error) = &self.refresh_error {
+        let offline_reservation =
+            self.refresh_error.is_some() && self.worker.read(cx).reserved_job_id().is_some();
+        if let Some(error) = &self.refresh_error
+            && !offline_reservation
+        {
             return dashboard
                 .child(self.connection_error(error, cx).flex_1())
-                .child(self.activity_footer(viewport.height, true, cx));
+                .child(self.activity_footer(viewport.height, cx));
         }
         let tube_width = match layout {
             PanelLayout::Compact => viewport.width,
@@ -1551,7 +1547,7 @@ impl Render for Dashboard {
             ((viewport.height - px(if short { 185. } else { 235. })) / 2.).clamp(px(32.), px(220.));
         let lookup_form = self.lookup.clone();
         let jobs_count = lookup_form.read(cx).count();
-        let show_tube_list = !compact || !self.compact_inspector;
+        let show_tube_list = !offline_reservation && (!compact || !self.compact_inspector);
         let jobs_tab = || {
             button("lookup-inspector")
                 .label(format!("Jobs ({jobs_count})"))
@@ -1571,14 +1567,9 @@ impl Render for Dashboard {
             cx,
         );
         let jobs = (!compact || !show_tube_list).then(|| {
-            let reservation = self
-                .worker
-                .read(cx)
-                .summary()
-                .map(|summary| (summary.id, summary.seconds));
-            let results = self.lookup.update(cx, |lookup, cx| {
-                lookup.results(preview_height, reservation, cx)
-            });
+            let results = self
+                .lookup
+                .update(cx, |lookup, cx| lookup.results(preview_height, cx));
             div()
                 .flex()
                 .flex_col()
@@ -1594,7 +1585,7 @@ impl Render for Dashboard {
                         .gap_2()
                         .px_2()
                         .flex_shrink_0()
-                        .when(compact, |heading| {
+                        .when(compact && !offline_reservation, |heading| {
                             heading.child(button("back-to-tubes").label("Back to tubes").on_click(
                                 cx.listener(|dashboard, _, window, cx| {
                                     dashboard.back_to_tubes(window, cx)
@@ -1616,14 +1607,17 @@ impl Render for Dashboard {
                 )
                 .child(results)
         });
-        let manages_reservation_in_tube = show_tube_list
-            && self.tube_expanded
-            && self.worker.read(cx).summary().is_some_and(|summary| {
-                self.selected_tube.as_deref() == Some(summary.tube)
-                    && self.matching.iter().any(|name| name == summary.tube)
-            });
         let workspace = div().flex_1().min_h_0().min_w_0().overflow_hidden().flex();
-        let workspace = if compact {
+        let workspace = if offline_reservation {
+            workspace
+                .flex_col()
+                .children(
+                    self.refresh_error
+                        .as_ref()
+                        .map(|error| self.connection_error(error, cx).max_h(viewport.height / 4.)),
+                )
+                .children(jobs)
+        } else if compact {
             workspace
                 .flex_col()
                 .gap_1()
@@ -1656,11 +1650,9 @@ impl Render for Dashboard {
                 .children(jobs)
         };
 
-        dashboard.child(workspace).child(self.activity_footer(
-            viewport.height,
-            !manages_reservation_in_tube,
-            cx,
-        ))
+        dashboard
+            .child(workspace)
+            .child(self.activity_footer(viewport.height, cx))
     }
 }
 
@@ -1879,12 +1871,7 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn activity_footer(
-        &self,
-        height: Pixels,
-        show_reservation_shortcut: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn activity_footer(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -1904,8 +1891,7 @@ impl Dashboard {
                 .or_else(|| self.lookup.read(cx).pending_status())
                 .or_else(|| self.activity.front().map(|(_, message)| message.clone()))
         };
-        let show_reservation_shortcut =
-            show_reservation_shortcut && self.worker.read(cx).summary().is_some();
+        let reserved_job = self.worker.read(cx).reserved_job_id();
 
         div()
             .flex()
@@ -1981,18 +1967,14 @@ impl Dashboard {
                             .when(self.activity_open, |status| status.text_color(muted))
                             .children(status),
                     )
-                    .when(show_reservation_shortcut, |row| {
+                    .when_some(reserved_job, |row, id| {
                         row.child(
-                            button("manage-reservation")
+                            button("view-reserved-job")
                                 .small()
-                                .label("Manage reservation")
-                                .track_focus(&self.manage_focus)
+                                .label("View reserved job")
                                 .flex_shrink_0()
-                                .on_click(cx.listener(|dashboard, _, window, cx| {
-                                    if dashboard.worker.read(cx).summary().is_some() {
-                                        dashboard.manage_focus.focus(window, cx);
-                                        jobs::manage_reservation(&dashboard.worker, window, cx);
-                                    }
+                                .on_click(cx.listener(move |dashboard, _, window, cx| {
+                                    dashboard.reveal_reserved_job(id, window, cx);
                                 })),
                         )
                     })

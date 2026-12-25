@@ -1,6 +1,7 @@
 use std::{
     future::Future,
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -344,12 +345,9 @@ fn run_action<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, 
 }
 
 pub struct Reservation {
-    runtime: tokio::runtime::Runtime,
-    connection: BufReader<TcpStream>,
-    pub job: Job,
-    pub tube: String,
+    connection: std::net::TcpStream,
+    pub job: Arc<JobDetails>,
     pub expires_at: Instant,
-    priority: u32,
 }
 
 pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, String> {
@@ -381,62 +379,74 @@ pub fn consume(address: &str, tube: String) -> Result<Option<Reservation>, Strin
             .ok_or_else(|| format!("Reserved job #{} was not found.", job.id))?;
         let expires_at =
             reservation_received_at + Duration::from_secs(u64::from(stats.time_to_run));
-        Ok(Some((connection, job, stats.priority, expires_at)))
-    }));
-    match result {
-        Ok(Some((connection, job, priority, expires_at))) => Ok(Some(Reservation {
-            runtime,
+        // Keep the owning socket nonblocking so the worker can detect closure while idle.
+        let connection = connection
+            .into_inner()
+            .into_std()
+            .map_err(|error| error.to_string())?;
+        Ok(Some(Reservation {
             connection,
-            job,
-            tube,
+            job: Arc::new(JobDetails {
+                stats,
+                payload: job.payload,
+            }),
             expires_at,
-            priority,
-        })),
-        other => {
-            runtime.shutdown_background();
-            other.map(|_| None)
-        }
-    }
+        }))
+    }));
+    runtime.shutdown_background();
+    result
 }
 
 impl Reservation {
+    pub fn is_connected(&self) -> bool {
+        match self.connection.peek(&mut [0]) {
+            Ok(count) => count > 0,
+            Err(error) => matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ),
+        }
+    }
+
     pub fn defer(self, delay: u32) -> Result<String, String> {
-        let id = self.job.id;
-        let command = format!("release {id} {} {delay}", self.priority);
+        let id = self.job.stats.id;
+        let command = format!("release {id} {} {delay}", self.job.stats.priority);
         self.finish(command, "RELEASED")?;
         if delay == 0 {
             Ok(format!("Released job #{id}."))
         } else {
-            Ok(format!("Deferred job #{id} for {delay} seconds."))
+            Ok(format!("Delayed job #{id} for {delay} seconds."))
         }
     }
 
     pub fn cancel(self) -> Result<String, String> {
-        let id = self.job.id;
+        let id = self.job.stats.id;
         self.finish(format!("delete {id}"), "DELETED")?;
         Ok(format!("Deleted job #{id}."))
     }
 
     pub fn bury(self) -> Result<String, String> {
-        let id = self.job.id;
-        let command = format!("bury {id} {}", self.priority);
+        let id = self.job.stats.id;
+        let command = format!("bury {id} {}", self.job.stats.priority);
         self.finish(command, "BURIED")?;
         Ok(format!("Buried job #{id}."))
     }
 
-    fn finish(mut self, command: String, expected: &str) -> Result<(), String> {
-        self.runtime.block_on(async {
+    fn finish(self, command: String, expected: &str) -> Result<(), String> {
+        run_action(async {
+            let stream = TcpStream::from_std(self.connection).map_err(|error| error.to_string())?;
+            let mut connection = BufReader::new(stream);
             // Confirm this connection still owns the reservation before changing it.
             let reply = bounded(job_command(
-                &mut self.connection,
-                &format!("touch {}", self.job.id),
+                &mut connection,
+                &format!("touch {}", self.job.stats.id),
             ))
             .await?;
             if reply != "TOUCHED" {
                 return Err(format!("Server replied: {reply}"));
             }
             mutation(async {
-                match job_command(&mut self.connection, &command).await {
+                match job_command(&mut connection, &command).await {
                     Ok(reply) if reply == expected => Ok(reply),
                     Ok(reply) => Err(BeanstalkError::UnexpectedResponse(command, reply)),
                     Err(error) => Err(BeanstalkError::CommunicationError(error)),
@@ -888,7 +898,7 @@ mod tests {
         };
         let sent = send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        let reserved_id = reserved.job.id;
+        let reserved_id = reserved.job.stats.id;
         assert_eq!(
             sent,
             format!("Sent job #{reserved_id} to tube “action-test”.")
@@ -929,10 +939,10 @@ mod tests {
         assert_eq!(delayed.stats.delay, 60);
         assert!(delay_job(&endpoint, target.stats.id, 30).is_err());
         let other = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        assert_ne!(other.job.id, target.stats.id);
-        assert!(delay_job(&endpoint, other.job.id, 30).is_err());
-        assert!(delete_queued(&endpoint, "action-test", other.job.id).is_err());
-        assert!(bury_queued(&endpoint, "action-test", other.job.id).is_err());
+        assert_ne!(other.job.stats.id, target.stats.id);
+        assert!(delay_job(&endpoint, other.job.stats.id, 30).is_err());
+        assert!(delete_queued(&endpoint, "action-test", other.job.stats.id).is_err());
+        assert!(bury_queued(&endpoint, "action-test", other.job.stats.id).is_err());
         assert!(bury_queued(&endpoint, "default", target.stats.id).is_err());
         assert_eq!(
             lookup_job(&endpoint, target.stats.id)
@@ -947,7 +957,7 @@ mod tests {
         assert_eq!(buried.stats.state, "buried");
         assert_eq!(buried.stats.priority, 812);
 
-        let other_id = other.job.id;
+        let other_id = other.job.stats.id;
         other.defer(0).unwrap();
         bury_queued(&endpoint, "action-test", other_id).unwrap();
         assert_eq!(
@@ -963,19 +973,19 @@ mod tests {
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        let id = reserved.job.id;
+        let id = reserved.job.stats.id;
         reserved.cancel().unwrap();
         assert!(lookup_job(&endpoint, id).unwrap().is_none());
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        let id = reserved.job.id;
+        let id = reserved.job.stats.id;
         assert_eq!(reserved.defer(0).unwrap(), format!("Released job #{id}."));
         let released = lookup_job(&endpoint, id).unwrap().unwrap();
         assert_eq!(released.stats.state, "ready");
         assert_eq!(released.stats.priority, 812);
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        assert_eq!(reserved.job.id, id);
+        assert_eq!(reserved.job.stats.id, id);
         reserved.bury().unwrap();
         let buried = lookup_job(&endpoint, id).unwrap().unwrap();
         assert_eq!(buried.stats.state, "buried");
@@ -998,7 +1008,7 @@ mod tests {
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        let buried_id = reserved.job.id;
+        let buried_id = reserved.job.stats.id;
         reserved.bury().unwrap();
         producer
             .get_mut()
@@ -1047,7 +1057,7 @@ mod tests {
             assert_eq!(job.stats.state, "ready");
             assert_eq!(job.payload.as_bytes(), bytes);
             let reserved = consume(&endpoint, "payload-test".into()).unwrap().unwrap();
-            assert_eq!(reserved.job.id, id);
+            assert_eq!(reserved.job.stats.id, id);
             assert_eq!(reserved.job.payload.as_bytes(), bytes);
             reserved.cancel().unwrap();
         }

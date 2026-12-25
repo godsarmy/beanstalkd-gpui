@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{collections::VecDeque, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
     base::{Disableable, ElementExt, StyledExt},
@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::{
     ActivityResult, button,
-    jobs::JobsChanged,
+    jobs::{JobsChanged, Worker, job_action_row},
     preview,
     server::{self, JobDetails, JobQueue},
 };
@@ -49,7 +49,7 @@ impl Action {
 }
 
 struct JobCard {
-    job: JobDetails,
+    job: Arc<JobDetails>,
     viewer: preview::Viewer,
     inspected: SystemTime,
     delay_input: Option<Entity<InputState>>,
@@ -59,7 +59,8 @@ struct JobCard {
     peeked: bool,
 }
 
-fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> bool {
+fn upsert_card(cards: &mut Vec<JobCard>, job: impl Into<Arc<JobDetails>>, status: String) -> bool {
+    let job = job.into();
     let inspected = SystemTime::now();
     if let Some(card) = cards
         .iter_mut()
@@ -121,6 +122,8 @@ impl EventEmitter<Submitted> for JobLookup {}
 
 pub struct JobLookup {
     address: String,
+    worker: Entity<Worker>,
+    reservation_refreshes: VecDeque<u64>,
     input: Entity<InputState>,
     cards: Vec<JobCard>,
     input_error: String,
@@ -135,7 +138,12 @@ pub struct JobLookup {
 }
 
 impl JobLookup {
-    pub fn new(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        address: String,
+        worker: Entity<Worker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find job by ID"));
         let subscription = cx.subscribe(&input, |lookup, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => lookup.submit(cx),
@@ -148,6 +156,8 @@ impl JobLookup {
 
         Self {
             address,
+            worker,
+            reservation_refreshes: VecDeque::new(),
             input,
             cards: Vec::new(),
             input_error: String::new(),
@@ -167,11 +177,49 @@ impl JobLookup {
             .then_some("A job action is still running. It may finish on the server after closing.")
     }
 
+    pub fn show_reserved(&mut self, job: Arc<JobDetails>, cx: &mut Context<Self>) {
+        let id = job.stats.id;
+        upsert_card(&mut self.cards, job, String::new());
+        if let Some(card) = self.card_mut(id) {
+            card.delay_input = None;
+        }
+        self.reveal_on_completion.leave_view();
+        self.scroll_to_job(id);
+        cx.notify();
+    }
+
+    pub fn scroll_to_job(&self, id: u64) {
+        if let Some(index) = self.card_index(id) {
+            self.scroll.scroll_to_top_of_item(index);
+        }
+    }
+
+    pub fn reservation_ended(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(card) = self.card_mut(id) {
+            card.verified = false;
+            card.status = "Refreshing job…".into();
+        }
+        self.reservation_refreshes.push_back(id);
+        self.refresh_ended_reservation(cx);
+        cx.notify();
+    }
+
+    fn refresh_ended_reservation(&mut self, cx: &mut Context<Self>) {
+        if !self.is_busy()
+            && let Some(id) = self.reservation_refreshes.pop_front()
+        {
+            self.request_job(id, None, false, cx);
+        }
+    }
+
     fn card_mut(&mut self, id: u64) -> Option<&mut JobCard> {
         self.cards.iter_mut().find(|card| card.job.stats.id == id)
     }
 
     fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.worker.read(cx).owns_or_finishing(id) {
+            return;
+        }
         match self.pending {
             Some((pending, Some(_))) if pending == id => return,
             Some((pending, None)) if pending == id => {
@@ -183,6 +231,7 @@ impl JobLookup {
             _ => {}
         }
         self.remove_card(id);
+        self.refresh_ended_reservation(cx);
         cx.notify();
     }
 
@@ -258,11 +307,14 @@ impl JobLookup {
                             .cards
                             .get(lookup.scroll.top_item())
                             .map(|card| card.job.stats.id);
-                        promote_peeked_card(&mut lookup.cards, job);
-                        if reveal {
-                            lookup.scroll.scroll_to_top_of_item(0);
-                        } else if let Some(index) = anchor.and_then(|id| lookup.card_index(id)) {
-                            lookup.scroll.scroll_to_top_of_item(index);
+                        if !lookup.worker.read(cx).owns_or_finishing(id) {
+                            promote_peeked_card(&mut lookup.cards, job);
+                            if reveal {
+                                lookup.scroll.scroll_to_top_of_item(0);
+                            } else if let Some(index) = anchor.and_then(|id| lookup.card_index(id))
+                            {
+                                lookup.scroll.scroll_to_top_of_item(index);
+                            }
                         }
                         format!("Peeked at job #{id} in tube “{tube}”.")
                     }
@@ -270,6 +322,7 @@ impl JobLookup {
                     Err(error) => format!("Couldn’t peek at tube “{tube}”. {error}"),
                 };
                 cx.emit(ActivityResult(message));
+                lookup.refresh_ended_reservation(cx);
                 cx.notify();
             });
         }));
@@ -352,7 +405,17 @@ impl JobLookup {
     }
 
     fn request(&mut self, id: u64, action: Option<Action>, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        self.request_job(id, action, true, cx);
+    }
+
+    fn request_job(
+        &mut self,
+        id: u64,
+        action: Option<Action>,
+        report_lookup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() || (action.is_some() && self.worker.read(cx).owns_or_finishing(id)) {
             return;
         }
         let target_tube = self
@@ -387,7 +450,7 @@ impl JobLookup {
                         Ok(message) | Err(message) => message,
                     };
                     cx.emit(ActivityResult(message));
-                } else {
+                } else if report_lookup {
                     let message = match &result {
                         Ok(Some(job)) => format!("Found job #{id} in tube “{}”.", job.stats.tube),
                         Ok(None) => format!("Job #{id} was not found."),
@@ -395,32 +458,39 @@ impl JobLookup {
                     };
                     cx.emit(ActivityResult(message));
                 }
-                match result {
-                    Ok(Some(job)) => {
-                        let anchor = lookup.scroll.top_item();
-                        if upsert_card(&mut lookup.cards, job, String::new()) {
-                            if reveal {
-                                lookup.scroll.set_offset(point(px(0.), px(0.)));
-                            } else if lookup.cards.len() > 1 {
-                                lookup.scroll.scroll_to_top_of_item(anchor + 1);
+                if lookup.worker.read(cx).owns_or_finishing(id) {
+                    if let Some(card) = lookup.card_mut(id) {
+                        card.status.clear();
+                    }
+                } else {
+                    match result {
+                        Ok(Some(job)) => {
+                            let anchor = lookup.scroll.top_item();
+                            if upsert_card(&mut lookup.cards, job, String::new()) {
+                                if reveal {
+                                    lookup.scroll.set_offset(point(px(0.), px(0.)));
+                                } else if lookup.cards.len() > 1 {
+                                    lookup.scroll.scroll_to_top_of_item(anchor + 1);
+                                }
                             }
                         }
-                    }
-                    Ok(None) => lookup.remove_card(id),
-                    Err(error) => {
-                        let status = format!("Could not read job #{id}. {error}");
-                        if let Some(card) = lookup.card_mut(id) {
-                            card.verified = false;
-                            card.status =
-                                format!("{status} Showing the last successful inspection.");
-                        } else if action.is_some() {
-                            cx.emit(ActivityResult(status));
+                        Ok(None) => lookup.remove_card(id),
+                        Err(error) => {
+                            let status = format!("Could not read job #{id}. {error}");
+                            if let Some(card) = lookup.card_mut(id) {
+                                card.verified = false;
+                                card.status =
+                                    format!("{status} Showing the last successful inspection.");
+                            } else if action.is_some() {
+                                cx.emit(ActivityResult(status));
+                            }
                         }
                     }
                 }
                 if action.is_some() {
                     cx.emit(JobsChanged);
                 }
+                lookup.refresh_ended_reservation(cx);
                 cx.notify();
             });
         }));
@@ -443,22 +513,25 @@ impl JobLookup {
         &self,
         card: &JobCard,
         preview_height: Pixels,
-        reservation: Option<(u64, u64)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let job = &card.job;
         let stats = &job.stats;
         let id = stats.id;
-        let live_time_left = reservation
-            .filter(|(reserved_id, _)| *reserved_id == id)
-            .map(|(_, seconds)| seconds);
-        let state = if live_time_left.is_some() {
+        let worker = self.worker.read(cx);
+        let live_time_left = worker.remaining(id);
+        let owned = worker.owns_or_finishing(id);
+        let state = if owned {
             "reserved"
+        } else if !card.verified && stats.state == "reserved" {
+            "Unknown"
         } else {
             stats.state.as_str()
         };
         let busy = self.is_busy();
-        let queued = card.verified && matches!(state, "ready" | "delayed" | "buried");
+        let queued = card.verified
+            && !self.reservation_refreshes.contains(&id)
+            && matches!(state, "ready" | "delayed" | "buried");
         let header_actions = div()
             .flex()
             .flex_wrap()
@@ -470,7 +543,7 @@ impl JobLookup {
                     .icon(assets::IconName::RefreshCw)
                     .tooltip("Refresh job")
                     .accessibility_label(format!("Refresh job #{id}"))
-                    .disabled(busy)
+                    .disabled(busy || owned)
                     .on_click(cx.listener(move |lookup, _, _, cx| lookup.request(id, None, cx))),
             )
             .child(
@@ -479,7 +552,9 @@ impl JobLookup {
                     .label("×")
                     .tooltip("Close job card")
                     .accessibility_label(format!("Close job #{id} card"))
-                    .disabled(matches!(self.pending, Some((pending, Some(_))) if pending == id))
+                    .disabled(
+                        owned || matches!(self.pending, Some((pending, Some(_))) if pending == id),
+                    )
                     .on_click(cx.listener(move |lookup, _, window, cx| {
                         lookup.dismiss(id, cx);
                         lookup.focus.focus(window, cx);
@@ -491,6 +566,7 @@ impl JobLookup {
             .child(job_header(
                 id,
                 state,
+                live_time_left,
                 header_actions,
                 job_metadata(
                     &stats.tube,
@@ -498,6 +574,7 @@ impl JobLookup {
                     if card.peeked { "Peeked" } else { "Inspected" },
                     cx,
                 ),
+                cx,
             ))
             .when(!card.status.is_empty(), |view| {
                 view.child(div().text_sm().child(card.status.clone()))
@@ -508,7 +585,7 @@ impl JobLookup {
             )
             .child(job_metrics_with_reservation(
                 stats,
-                live_time_left,
+                card.verified && !owned,
                 false,
                 cx,
             ))
@@ -524,22 +601,33 @@ impl JobLookup {
                 })),
                 cx,
             ))
-            .when(queued, |view| view.child(self.render_actions(card, cx)))
+            .when(queued || owned, |view| {
+                view.child(
+                    div()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .pt_3()
+                        .when(queued, |footer| footer.child(self.render_actions(card, cx)))
+                        .when(live_time_left.is_some(), |footer| {
+                            footer.child(self.worker.clone())
+                        })
+                        .when(owned && live_time_left.is_none(), |footer| {
+                            footer.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Updating reservation…"),
+                            )
+                        }),
+                )
+            })
     }
 
     fn render_actions(&self, card: &JobCard, cx: &mut Context<Self>) -> Div {
         let job = &card.job;
         let id = job.stats.id;
         let busy = self.is_busy();
-        let row = div()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .pt_3()
-            .flex()
-            .flex_wrap()
-            .items_end()
-            .justify_end()
-            .gap_2();
+        let row = job_action_row();
         let back = || {
             button("lookup-action-back")
                 .label("Cancel")
@@ -600,10 +688,12 @@ impl JobLookup {
             Some(input) => row
                 .child(
                     div()
-                        .w(px(145.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .text_sm()
                         .child("Delay (seconds)")
-                        .child(Input::new(input)),
+                        .child(div().w(rems(5.)).child(Input::new(input))),
                 )
                 .child(
                     button("lookup-confirm-delay")
@@ -631,7 +721,14 @@ fn job_card(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-fn job_header(id: u64, state: &str, controls: Div, metadata: Div) -> Div {
+fn job_header(
+    id: u64,
+    state: &str,
+    live_time_left: Option<u64>,
+    controls: Div,
+    metadata: Div,
+    cx: &App,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -642,13 +739,13 @@ fn job_header(id: u64, state: &str, controls: Div, metadata: Div) -> Div {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(job_title(id, state))
+                .child(job_title(id, state, live_time_left, cx))
                 .child(controls.flex_grow_1().justify_end()),
         )
         .child(metadata)
 }
 
-fn job_title(id: u64, state: &str) -> Div {
+fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div {
     let state = match state {
         "ready" => "Ready",
         "delayed" => "Delayed",
@@ -658,10 +755,25 @@ fn job_title(id: u64, state: &str) -> Div {
     };
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .child(div().text_lg().font_semibold().child(format!("Job #{id}")))
-        .child(Tag::secondary().small().text_xs().child(state.to_owned()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Tag::secondary().small().text_xs().child(state.to_owned()))
+                .when_some(live_time_left, |status, seconds| {
+                    status.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{seconds} s left")),
+                    )
+                }),
+        )
 }
 
 fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
@@ -708,18 +820,18 @@ fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
 
 fn job_metrics_with_reservation(
     stats: &mamenoki::JobStatistics,
-    live_time_left: Option<u64>,
+    show_time_left: bool,
     short: bool,
     cx: &App,
 ) -> Div {
-    let time_left = if let Some(seconds) = live_time_left {
-        Some(("Reservation remaining", format!("{seconds} s")))
-    } else {
+    let time_left = if show_time_left {
         match stats.state.as_str() {
             "delayed" => Some(("Delay remaining", format!("{} s", stats.time_left))),
             "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
             _ => None,
         }
+    } else {
+        None
     };
     job_metric_tiles(
         [
@@ -826,12 +938,7 @@ impl JobLookup {
             })
     }
 
-    pub fn results(
-        &self,
-        preview_height: Pixels,
-        reservation: Option<(u64, u64)>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub fn results(&self, preview_height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
         crate::scroll_frame(("lookup-results-frame", cx.entity_id()), &self.scroll)
             .on_prepaint(self.body_height.measure())
             .child(
@@ -850,12 +957,7 @@ impl JobLookup {
                     body.child("Enter a job ID to search this server.")
                 })
                 .children(self.cards.iter().map(|card| {
-                    self.render_job(
-                        card,
-                        self.body_height.preview_cap(preview_height),
-                        reservation,
-                        cx,
-                    )
+                    self.render_job(card, self.body_height.preview_cap(preview_height), cx)
                 })),
             )
     }

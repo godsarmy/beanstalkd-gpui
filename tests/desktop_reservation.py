@@ -117,7 +117,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
         click("bravo")
         click("Reserve next")
         eventually(lambda: state(port, 2) == "reserved", "Job #2 was not reserved")
-        eventually(lambda: visible("Close"), "Reservation dialog did not appear")
+        eventually(lambda: visible("Job #2 Reserved", "Release"), "Reserved job card did not appear")
         time.sleep(0.4)
         click("Delete job")
         eventually(lambda: visible("Cancel", "permanent"), "Could not open confirmation before expiry")
@@ -125,10 +125,9 @@ def exercise(helper, app_pid, port, *, expiry=False):
         ui("key", "escape").check_returncode()
         eventually(lambda: not visible("Cancel"), "Expired confirmation did not close")
         assert state(port, 2) == "ready"
-        click("Close")
         eventually(
-            lambda: visible("expired") and not visible("Manage reservation"),
-            "Expired reservation indicator did not clear",
+            lambda: visible("Job #2 Ready") and not visible("View reserved job"),
+            "Expired job card did not return to Ready",
         )
         click("Reserve next")
         eventually(lambda: state(port, 2) == "reserved", "Could not reserve after expiry")
@@ -148,33 +147,32 @@ def exercise(helper, app_pid, port, *, expiry=False):
     eventually(lambda: state(port, 1) == "ready", "Separate worker did not release the job")
     click("Reserve next")
     eventually(lambda: state(port, 1) == "reserved", "Job #1 was not reserved")
-    eventually(lambda: visible("Defer", "Bury job", "Close"), "Reservation controls did not appear")
+    eventually(lambda: visible("Job #1 Reserved", "Delay job", "Bury job"), "Reservation controls did not appear")
     click("Release")
     eventually(lambda: state(port, 1) == "ready", "Release did not return job #1 to Ready")
-    eventually(lambda: not visible("Manage reservation"), "Release left the reservation dialog open")
+    eventually(lambda: visible("Job #1 Ready") and not visible("View reserved job"), "Released job card did not return to Ready")
     click("Reserve next")
-    eventually(lambda: visible("Defer", "Bury job", "Close"), "Reservation controls did not reappear")
+    eventually(lambda: visible("Job #1 Reserved", "Release"), "Reservation controls did not reappear")
     time.sleep(0.4)
     click("Delete job")
     eventually(lambda: visible("Cancel", "permanent"), "Deletion confirmation did not appear")
     ui("key", "escape").check_returncode()
     eventually(lambda: not visible("Cancel"), "Escape did not dismiss confirmation")
     assert state(port, 1) == "reserved"
-    click("Close")
     click("bravo")
     click("Filter by name")
     ui("type", "bravo").check_returncode()
     eventually(
-        lambda: visible("Manage reservation", "bravo") and not visible("default"),
+        lambda: visible("View reserved job", "bravo") and not visible("default"),
         "Filtering did not hide the owner while keeping reservation access",
     )
-    click("Manage reservation")
-    eventually(lambda: visible("Defer"), "Manage reservation did not open")
-    time.sleep(0.4)
-    click("Defer")
-    eventually(lambda: state(port, 1) == "delayed", "Defer did not delay job #1")
-    click("Close")
-    eventually(lambda: not visible("Manage reservation"), "Reservation indicator did not clear")
+    click("View reserved job")
+    eventually(lambda: visible("Job #1 Reserved", "Delay job"), "Reserved job did not come into view")
+    click("Delay job")
+    eventually(lambda: visible("Delay (seconds)"), "Delay did not prompt for a duration")
+    click("Delay job")
+    eventually(lambda: state(port, 1) == "delayed", "Delay did not delay job #1")
+    eventually(lambda: visible("Job #1 Delayed") and not visible("View reserved job"), "Delayed job card did not update")
     assert state(port, 2) == "ready", "The other tube's job changed"
 
 
