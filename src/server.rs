@@ -468,6 +468,33 @@ pub fn make_ready(address: &str, id: u64) -> Result<String, String> {
     })
 }
 
+pub fn make_jobs_ready(address: &str, tube: &str, limit: u32) -> Result<u32, String> {
+    if !valid_tube_name(tube) {
+        return Err("Enter a valid tube name.".into());
+    }
+    if limit == 0 {
+        return Err("Enter a positive maximum job count.".into());
+    }
+
+    run_action(async {
+        let client = bounded(connect(address)).await?;
+        bounded(async {
+            client
+                .use_tube(tube)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await?;
+        let reply = mutation(client.kick(u64::from(limit))).await?;
+        reply
+            .trim_end()
+            .strip_prefix("KICKED ")
+            .and_then(|count| count.parse::<u32>().ok())
+            .filter(|count| *count <= limit)
+            .ok_or_else(|| "Outcome unknown. Check the queue before retrying.".into())
+    })
+}
+
 pub fn tube_is_paused(address: &str, tube: &str) -> bool {
     run_request(async {
         let client = connect(address).await?;
@@ -909,6 +936,36 @@ mod tests {
             "ready"
         );
         delete_queued(&endpoint, "action-test", id).unwrap();
+
+        send_message().unwrap();
+        let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        let buried_id = reserved.job.id;
+        reserved.bury().unwrap();
+        producer
+            .get_mut()
+            .write_all(b"use action-test\r\n")
+            .unwrap();
+        assert_eq!(read_reply(&mut producer), "USING action-test\r\n");
+        let delayed_id = put_job(&mut producer, 300, b"delayed");
+        assert_eq!(make_jobs_ready(&endpoint, "action-test", 2).unwrap(), 1);
+        assert_eq!(
+            lookup_job(&endpoint, buried_id)
+                .unwrap()
+                .unwrap()
+                .stats
+                .state,
+            "ready"
+        );
+        assert_eq!(
+            lookup_job(&endpoint, delayed_id)
+                .unwrap()
+                .unwrap()
+                .stats
+                .state,
+            "delayed"
+        );
+        assert_eq!(make_jobs_ready(&endpoint, "action-test", 1).unwrap(), 1);
+        assert_eq!(make_jobs_ready(&endpoint, "action-test", 1).unwrap(), 0);
 
         producer
             .get_mut()
