@@ -1170,6 +1170,7 @@ impl Dashboard {
         let can_reserve = self.can_reserve(&tube.name, cx);
         let name = tube.name.clone();
         let muted = cx.theme().muted_foreground;
+        let action_group = || div().flex().flex_wrap().items_center().gap_1();
         tube_section("Actions", short)
             .px_3()
             .py_2()
@@ -1182,86 +1183,88 @@ impl Dashboard {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(
-                        [
-                            (JobQueue::Ready, "Peek Ready"),
-                            (JobQueue::Delayed, "Peek Delayed"),
-                            (JobQueue::Buried, "Peek Buried"),
-                        ]
-                        .map(|(queue, label)| {
-                            button(label)
-                                .when(short, |button| button.small())
-                                .label(label)
-                                .disabled(self.lookup.read(cx).is_busy())
-                                .on_click(cx.listener(move |dashboard, _, window, cx| {
-                                    let Some(tube) = dashboard.selected_tube.clone() else {
-                                        return;
-                                    };
-                                    dashboard.lookup.update(cx, |lookup, cx| {
-                                        lookup.peek(tube, queue, cx);
-                                        if panel_layout(window.viewport_size().width)
-                                            == PanelLayout::Compact
-                                        {
-                                            lookup.focus_results(window, cx);
+                action_group()
+                    .child(
+                        action_group().children(
+                            [
+                                (JobQueue::Ready, "Peek Ready"),
+                                (JobQueue::Delayed, "Peek Delayed"),
+                                (JobQueue::Buried, "Peek Buried"),
+                            ]
+                            .map(|(queue, label)| {
+                                button(label)
+                                    .when(short, |button| button.small())
+                                    .label(label)
+                                    .disabled(self.lookup.read(cx).is_busy())
+                                    .on_click(cx.listener(move |dashboard, _, window, cx| {
+                                        let Some(tube) = dashboard.selected_tube.clone() else {
+                                            return;
+                                        };
+                                        dashboard.lookup.update(cx, |lookup, cx| {
+                                            lookup.peek(tube, queue, cx);
+                                            if panel_layout(window.viewport_size().width)
+                                                == PanelLayout::Compact
+                                            {
+                                                lookup.focus_results(window, cx);
+                                            }
+                                        });
+                                    }))
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_group()
+                            .child(
+                                button("reserve-ready-job")
+                                    .when(short, |button| button.small())
+                                    .label("Reserve next")
+                                    .disabled(!can_reserve)
+                                    .on_click(cx.listener(move |dashboard, _, _, cx| {
+                                        dashboard.reserve_next(name.clone(), cx);
+                                    })),
+                            )
+                            .child(
+                                button("tube-pause")
+                                    .when(short, |button| button.small())
+                                    .label(if paused { "Resume tube" } else { "Pause" })
+                                    .disabled(busy)
+                                    .on_click(cx.listener({
+                                        let name = tube.name.clone();
+                                        move |dashboard, _, window, cx| {
+                                            if paused {
+                                                dashboard.apply_pause(name.clone(), 0, cx);
+                                            } else {
+                                                dashboard.open_tube_action(
+                                                    TubeAction::Pause,
+                                                    name.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
                                         }
-                                    });
-                                }))
-                        }),
-                    )
-                    .child(
-                        button("reserve-ready-job")
-                            .when(short, |button| button.small())
-                            .label("Reserve next")
-                            .disabled(!can_reserve)
-                            .on_click(cx.listener(move |dashboard, _, _, cx| {
-                                dashboard.reserve_next(name.clone(), cx);
-                            })),
-                    )
-                    .child(
-                        button("tube-pause")
-                            .when(short, |button| button.small())
-                            .label(if paused { "Resume tube" } else { "Pause" })
-                            .disabled(busy)
-                            .on_click(cx.listener({
-                                let name = tube.name.clone();
-                                move |dashboard, _, window, cx| {
-                                    if paused {
-                                        dashboard.apply_pause(name.clone(), 0, cx);
+                                    })),
+                            )
+                            .child(
+                                button("make-jobs-ready")
+                                    .when(short, |button| button.small())
+                                    .label(if self.kick_task.is_some() {
+                                        "Making jobs ready…"
                                     } else {
-                                        dashboard.open_tube_action(
-                                            TubeAction::Pause,
-                                            name.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            })),
-                    )
-                    .child(
-                        button("make-jobs-ready")
-                            .when(short, |button| button.small())
-                            .label(if self.kick_task.is_some() {
-                                "Making jobs ready…"
-                            } else {
-                                "Make jobs ready"
-                            })
-                            .disabled(self.kick_task.is_some())
-                            .on_click(cx.listener({
-                                let name = tube.name.clone();
-                                move |dashboard, _, window, cx| {
-                                    dashboard.open_tube_action(
-                                        TubeAction::MakeJobsReady,
-                                        name.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
+                                        "Make jobs ready"
+                                    })
+                                    .disabled(self.kick_task.is_some())
+                                    .on_click(cx.listener({
+                                        let name = tube.name.clone();
+                                        move |dashboard, _, window, cx| {
+                                            dashboard.open_tube_action(
+                                                TubeAction::MakeJobsReady,
+                                                name.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            ),
                     ),
             )
             .children(
