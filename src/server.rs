@@ -234,16 +234,6 @@ async fn read_job_body(
     Ok(bytes)
 }
 
-fn job_response<T>(response: Result<T, BeanstalkError>) -> Result<Option<T>, BeanstalkError> {
-    match response {
-        Ok(value) => Ok(Some(value)),
-        Err(BeanstalkError::UnexpectedResponse(_, ref raw)) if raw.trim_end() == "NOT_FOUND" => {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 pub fn valid_tube_name(name: &str) -> bool {
     (1..=200).contains(&name.len())
         && !name.starts_with('-')
@@ -523,54 +513,73 @@ pub fn pause_tube(address: &str, tube: &str, seconds: u32) -> Result<(), String>
     })
 }
 
-pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
-    run_action(async {
-        let (mut socket, priority) = bounded(async {
-            let client = connect(address).await?;
-            let stats =
-                job_response(client.stats_job(id).await).map_err(|error| error.to_string())?;
-            let Some(stats) = stats.filter(|stats| stats.state == "ready") else {
-                return Err(format!("Job #{id} is no longer ready."));
-            };
+async fn reserve_job_by_id(
+    address: &str,
+    id: u64,
+    eligible: impl FnOnce(&JobStatistics) -> bool,
+) -> Result<(BufReader<TcpStream>, u32), String> {
+    bounded(async {
+        let mut connection = payload_connection(address).await?;
+        if !read_job_stats(&mut connection, id)
+            .await?
+            .as_ref()
+            .is_some_and(eligible)
+        {
+            return Err(format!("Job #{id} is no longer eligible for this action."));
+        }
 
-            // mamenoki does not expose reserve-job. Keep the same connection for release.
-            let socket = tokio::net::TcpStream::connect(address)
-                .await
-                .map_err(|error| format!("Could not connect: {error}"))?;
-            let mut connection = BufReader::new(socket);
-            connection
-                .write_all(format!("reserve-job {id}\r\n").as_bytes())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut reply = String::new();
-            connection
-                .read_line(&mut reply)
-                .await
-                .map_err(|error| error.to_string())?;
-            let bytes = reply
-                .strip_prefix(&format!("RESERVED {id} "))
-                .and_then(|length| length.trim_end().parse::<u64>().ok())
-                .and_then(|length| length.checked_add(2))
-                .ok_or_else(|| match reply.trim() {
-                    "NOT_FOUND" => {
-                        format!("Job #{id} could not be reserved. Its state may have changed.")
-                    }
-                    "UNKNOWN_COMMAND" => {
-                        "This server does not support reserving a job by ID.".into()
-                    }
-                    "" => "The server closed the reservation connection.".into(),
-                    other => format!("Could not reserve job #{id}. Server replied: {other}"),
-                })?;
-            let drained =
-                tokio::io::copy(&mut (&mut connection).take(bytes), &mut tokio::io::sink())
-                    .await
-                    .map_err(|error| error.to_string())?;
-            if drained != bytes {
-                return Err("The server closed the reservation connection.".into());
-            }
-            Ok((connection, stats.priority))
+        let reply = job_command(&mut connection, &format!("reserve-job {id}")).await?;
+        let bytes = reply
+            .strip_prefix(&format!("RESERVED {id} "))
+            .and_then(|length| length.parse::<u64>().ok())
+            .and_then(|length| length.checked_add(2))
+            .ok_or_else(|| match reply.as_str() {
+                "NOT_FOUND" => {
+                    format!("Job #{id} could not be reserved. Its state may have changed.")
+                }
+                "UNKNOWN_COMMAND" => "This server does not support reserving a job by ID.".into(),
+                other => format!("Could not reserve job #{id}. Server replied: {other}"),
+            })?;
+        let drained = tokio::io::copy(&mut (&mut connection).take(bytes), &mut tokio::io::sink())
+            .await
+            .map_err(|error| error.to_string())?;
+        if drained != bytes {
+            return Err("The server closed the reservation connection.".into());
+        }
+        let Some(stats) = read_job_stats(&mut connection, id)
+            .await?
+            .filter(|stats| stats.state == "reserved")
+        else {
+            return Err(format!("The reservation for job #{id} ended."));
+        };
+        Ok((connection, stats.priority))
+    })
+    .await
+}
+
+pub fn bury_queued(address: &str, tube: &str, id: u64) -> Result<String, String> {
+    run_action(async {
+        let (mut connection, priority) = reserve_job_by_id(address, id, |stats| {
+            stats.tube == tube && matches!(stats.state.as_str(), "ready" | "delayed")
         })
         .await?;
+        let command = format!("bury {id} {priority}");
+        mutation(async {
+            match job_command(&mut connection, &command).await {
+                Ok(reply) if reply == "BURIED" => Ok(reply),
+                Ok(reply) => Err(BeanstalkError::UnexpectedResponse(command, reply)),
+                Err(error) => Err(BeanstalkError::CommunicationError(error)),
+            }
+        })
+        .await?;
+        Ok(format!("Buried job #{id}."))
+    })
+}
+
+pub fn delay_job(address: &str, id: u64, delay: u32) -> Result<String, String> {
+    run_action(async {
+        let (mut socket, priority) =
+            reserve_job_by_id(address, id, |stats| stats.state == "ready").await?;
         let release = async {
             socket
                 .write_all(format!("release {id} {priority} {delay}\r\n").as_bytes())
@@ -910,7 +919,33 @@ mod tests {
         assert_ne!(other.job.id, target.id);
         assert!(delay_job(&endpoint, other.job.id, 30).is_err());
         assert!(delete_queued(&endpoint, "action-test", other.job.id).is_err());
-        other.cancel().unwrap();
+        assert!(bury_queued(&endpoint, "action-test", other.job.id).is_err());
+        assert!(bury_queued(&endpoint, "default", target.id).is_err());
+        assert_eq!(
+            lookup_job(&endpoint, target.id)
+                .unwrap()
+                .unwrap()
+                .stats
+                .state,
+            "delayed"
+        );
+        bury_queued(&endpoint, "action-test", target.id).unwrap();
+        let buried = lookup_job(&endpoint, target.id).unwrap().unwrap();
+        assert_eq!(buried.stats.state, "buried");
+        assert_eq!(buried.stats.priority, 812);
+
+        let other_id = other.job.id;
+        other.defer(0).unwrap();
+        bury_queued(&endpoint, "action-test", other_id).unwrap();
+        assert_eq!(
+            lookup_job(&endpoint, other_id)
+                .unwrap()
+                .unwrap()
+                .stats
+                .state,
+            "buried"
+        );
+        delete_queued(&endpoint, "action-test", other_id).unwrap();
         delete_queued(&endpoint, "action-test", target.id).unwrap();
 
         send_message().unwrap();

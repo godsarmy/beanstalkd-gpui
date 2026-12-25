@@ -24,6 +24,7 @@ use crate::{
 enum Action {
     Delete,
     Delay(u32),
+    Bury,
     MakeReady,
 }
 
@@ -31,6 +32,7 @@ impl Action {
     fn run(self, address: &str, id: u64, tube: &str) -> Result<String, String> {
         match self {
             Self::Delete => server::delete_queued(address, tube, id),
+            Self::Bury => server::bury_queued(address, tube, id),
             Self::Delay(seconds) => server::delay_job(address, id, seconds),
             Self::MakeReady => server::make_ready(address, id),
         }
@@ -39,6 +41,7 @@ impl Action {
     fn pending(self) -> &'static str {
         match self {
             Self::Delete => "Deleting job…",
+            Self::Bury => "Burying job…",
             Self::Delay(_) => "Delaying job…",
             Self::MakeReady => "Making job ready…",
         }
@@ -508,6 +511,20 @@ impl JobLookup {
                                 .disabled(busy)
                                 .on_click(cx.listener(move |lookup, _, _, cx| {
                                     lookup.request(id, Some(Action::MakeReady), cx)
+                                })),
+                        )
+                    },
+                )
+                .when(
+                    matches!(job.stats.state.as_str(), "ready" | "delayed"),
+                    |row| {
+                        row.child(
+                            button("lookup-bury")
+                                .flex_shrink_0()
+                                .label("Bury job")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |lookup, _, _, cx| {
+                                    lookup.request(id, Some(Action::Bury), cx)
                                 })),
                         )
                     },
