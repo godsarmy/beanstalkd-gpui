@@ -748,6 +748,12 @@ fn job_header(
 }
 
 fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div {
+    let badge = Tag::secondary()
+        .small()
+        .text_xs()
+        .when(state == "reserved", |badge| {
+            badge.text_color(cx.theme().info)
+        });
     let state = match state {
         "ready" => "Ready",
         "delayed" => "Delayed",
@@ -766,7 +772,7 @@ fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Tag::secondary().small().text_xs().child(state.to_owned()))
+                .child(badge.child(state.to_owned()))
                 .when_some(live_time_left, |status, seconds| {
                     status.child(
                         div()
