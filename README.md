@@ -21,7 +21,7 @@ Choose an archive from the [GitHub releases](https://github.com/godsarmy/beansta
 
 Use **Reserve next**, **Pause tube**, **Resume tube**, or **Make jobs ready** under **Actions** in the Tube tab. **Make jobs ready** moves up to the specified number of buried jobs to Ready, or delayed jobs if none are buried. **Inspections** contains the Peek controls and preview. **Stats** below it shows worker and job statistics. **Reserve next** immediately holds the next ready job. Choose **Release** to return it to Ready or **Defer** to release it with a delay. A reservation remains accessible from **Manage reservation** while you inspect other tubes. Select **Send job** to enqueue a payload. The dialog starts with the selected tube or `default`, with priority, delay, and time to run shown in the form.
 
-The bottom status strip shows the latest action result for the current server tab. Select **Activity** to open the scrollable history and see the activity count. The history shows the latest 100 results per tab, newest first, with UTC timestamps. Routine auto-refresh successes are omitted.
+The bottom status strip shows the latest action result for the current server tab. Select **Activity** to open the scrollable history and see the activity count. The history shows the latest 100 results per tab, newest first. Timestamps default to UTC. Choose **Settings → Activity timestamps → Local time** to show your system time with its UTC offset. Routine auto-refresh successes are omitted.
 
 ## Build and test
 

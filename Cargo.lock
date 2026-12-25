@@ -657,6 +657,7 @@ version = "0.2.2"
 dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
+ "jiff 0.2.46",
  "mamenoki",
  "serde",
  "serde_json",

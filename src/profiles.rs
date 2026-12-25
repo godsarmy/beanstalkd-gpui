@@ -77,6 +77,14 @@ pub enum Appearance {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityTimezone {
+    #[default]
+    Utc,
+    Local,
+}
+
 pub const DEFAULT_REFRESH_SECONDS: u32 = 5;
 
 fn default_refresh_seconds() -> u32 {
@@ -91,6 +99,8 @@ pub struct Profiles {
     pub recent: Vec<usize>,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub activity_timezone: ActivityTimezone,
     #[serde(default = "default_refresh_seconds")]
     pub refresh_seconds: u32,
 }
@@ -102,6 +112,7 @@ impl Default for Profiles {
             active: None,
             recent: Vec::new(),
             appearance: Appearance::System,
+            activity_timezone: ActivityTimezone::default(),
             refresh_seconds: DEFAULT_REFRESH_SECONDS,
         }
     }
@@ -188,6 +199,7 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
     }
     profiles.select(stored.active);
     profiles.appearance = stored.appearance;
+    profiles.activity_timezone = stored.activity_timezone;
     if stored.refresh_seconds > 0 {
         profiles.refresh_seconds = stored.refresh_seconds;
     }
@@ -264,12 +276,15 @@ mod tests {
         fs::write(&path, r#"{"entries":[],"active":null}"#).unwrap();
         let mut profiles = load(&path).unwrap();
         assert_eq!(profiles.appearance, Appearance::System);
+        assert_eq!(profiles.activity_timezone, ActivityTimezone::Utc);
         assert_eq!(profiles.refresh_seconds, 5);
         profiles.appearance = Appearance::Dark;
+        profiles.activity_timezone = ActivityTimezone::Local;
         profiles.refresh_seconds = 12;
         save(&path, &profiles).unwrap();
         let restored = load(&path).unwrap();
         assert_eq!(restored.appearance, Appearance::Dark);
+        assert_eq!(restored.activity_timezone, ActivityTimezone::Local);
         assert_eq!(restored.refresh_seconds, 12);
     }
 

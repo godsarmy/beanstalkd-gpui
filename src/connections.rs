@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::{
     APP_ICON, ConnectionStatus, Dashboard, button,
-    profiles::{self, Appearance, Profile, Profiles},
+    profiles::{self, ActivityTimezone, Appearance, Profile, Profiles},
 };
 
 struct ServerTab {
@@ -217,7 +217,7 @@ impl Connections {
             name,
             address,
             profile,
-            self.profiles.refresh_seconds,
+            &self.profiles,
             window,
             cx,
         ));
@@ -228,11 +228,19 @@ impl Connections {
         name: String,
         address: String,
         profile: Option<usize>,
-        refresh_seconds: u32,
+        profiles: &Profiles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ServerTab {
-        let dashboard = cx.new(|cx| Dashboard::new(address, refresh_seconds, window, cx));
+        let dashboard = cx.new(|cx| {
+            Dashboard::new(
+                address,
+                profiles.refresh_seconds,
+                profiles.activity_timezone,
+                window,
+                cx,
+            )
+        });
         let subscription = cx.observe(&dashboard, |_, _, cx| cx.notify());
         ServerTab {
             name,
@@ -718,6 +726,14 @@ impl Connections {
                         });
                     }
                 }
+                if updated.activity_timezone != self.profiles.activity_timezone {
+                    for tab in &self.tabs {
+                        tab.dashboard.update(cx, |dashboard, cx| {
+                            dashboard.activity_timezone = updated.activity_timezone;
+                            cx.notify();
+                        });
+                    }
+                }
                 self.profiles = updated;
                 self.error = None;
                 true
@@ -950,10 +966,12 @@ impl Render for Connections {
                             .dropdown_menu_with_anchor(Anchor::TopRight, {
                                 let owner = cx.weak_entity();
                                 let appearance = self.profiles.appearance;
+                                let activity_timezone = self.profiles.activity_timezone;
                                 let unavailable = self.path.is_err();
                                 move |menu, window, cx| {
                                     let owner = owner.clone();
                                     let interval_owner = owner.clone();
+                                    let timezone_owner = owner.clone();
                                     menu.item(
                                         PopupMenuItem::new("Auto-refresh interval…")
                                             .disabled(unavailable)
@@ -964,6 +982,44 @@ impl Render for Connections {
                                                             .edit_refresh_interval(window, cx)
                                                     });
                                             }),
+                                    )
+                                    .submenu(
+                                        "Activity timestamps",
+                                        window,
+                                        cx,
+                                        move |menu, _, _| {
+                                            [
+                                                (ActivityTimezone::Utc, "UTC"),
+                                                (ActivityTimezone::Local, "Local time"),
+                                            ]
+                                            .into_iter()
+                                            .fold(
+                                                menu,
+                                                |menu, (timezone, label)| {
+                                                    let owner = timezone_owner.clone();
+                                                    menu.item(
+                                                        PopupMenuItem::new(label)
+                                                            .checked(activity_timezone == timezone)
+                                                            .disabled(unavailable)
+                                                            .on_click(move |_, _, cx| {
+                                                                let _ = owner.update(
+                                                                    cx,
+                                                                    |connections, cx| {
+                                                                        let mut updated =
+                                                                            connections
+                                                                                .profiles
+                                                                                .clone();
+                                                                        updated.activity_timezone =
+                                                                            timezone;
+                                                                        connections
+                                                                            .persist(updated, cx);
+                                                                    },
+                                                                );
+                                                            }),
+                                                    )
+                                                },
+                                            )
+                                        },
                                     )
                                     .submenu("Appearance", window, cx, move |menu, _, _| {
                                         [

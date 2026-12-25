@@ -296,6 +296,7 @@ struct Dashboard {
     error_details_open: bool,
     last_update: Option<SystemTime>,
     activity: VecDeque<(SystemTime, String)>,
+    activity_timezone: profiles::ActivityTimezone,
     activity_open: bool,
     activity_scroll: ScrollHandle,
     activity_focus: FocusHandle,
@@ -348,6 +349,7 @@ impl Dashboard {
     fn new(
         address: String,
         refresh_seconds: u32,
+        activity_timezone: profiles::ActivityTimezone,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -428,6 +430,7 @@ impl Dashboard {
             error_details_open: false,
             last_update: None,
             activity: VecDeque::new(),
+            activity_timezone,
             activity_open: false,
             activity_scroll: ScrollHandle::new(),
             activity_focus: cx.focus_handle(),
@@ -1632,6 +1635,19 @@ fn utc_clock(time: SystemTime) -> (u64, u64, u64) {
     (clock / 3600, clock / 60 % 60, clock % 60)
 }
 
+fn activity_timestamp(time: SystemTime, local_zone: Option<&jiff::tz::TimeZone>) -> String {
+    if let Some(zone) = local_zone
+        && let Ok(timestamp) = jiff::Timestamp::try_from(time)
+    {
+        return timestamp
+            .to_zoned(zone.clone())
+            .strftime("%H:%M:%S %:z")
+            .to_string();
+    }
+    let (hour, minute, second) = utc_clock(time);
+    format!("{hour:02}:{minute:02}:{second:02} UTC")
+}
+
 fn observation_age(time: SystemTime, label: &str) -> String {
     let (hour, minute, second) = utc_clock(time);
     format!("{label} {hour:02}:{minute:02}:{second:02} UTC")
@@ -2097,6 +2113,8 @@ impl Dashboard {
             .border_t_1()
             .border_color(border)
             .when(self.activity_open, |footer| {
+                let local_zone = (self.activity_timezone == profiles::ActivityTimezone::Local)
+                    .then(jiff::tz::TimeZone::system);
                 footer.child(
                     div().h(history_height).flex().flex_col().child(
                         scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
@@ -2114,21 +2132,24 @@ impl Dashboard {
                                 .line_height(rems(1.25))
                                 .children(
                                     self.activity.iter().map(|(time, message)| {
-                                        let (hour, minute, second) = utc_clock(*time);
+                                        let timestamp =
+                                            activity_timestamp(*time, local_zone.as_ref());
                                         div()
                                             .flex()
                                             .gap_2()
                                             .py_0p5()
                                             .child(
                                                 div()
-                                                    .w(rems(7.))
+                                                    .w(rems(if local_zone.is_some() {
+                                                        9.
+                                                    } else {
+                                                        7.
+                                                    }))
                                                     .flex_shrink_0()
                                                     .text_xs()
                                                     .font_family(mono_font.clone())
                                                     .text_color(muted)
-                                                    .child(format!(
-                                                        "{hour:02}:{minute:02}:{second:02} UTC"
-                                                    )),
+                                                    .child(timestamp),
                                             )
                                             .child(
                                                 div()
@@ -2246,6 +2267,18 @@ mod tests {
         PanelLayout, TubeSnapshot, TubeSort, matching_tubes, panel_layout, vanished_selection,
     };
     use gpui_kit::px;
+
+    #[test]
+    fn activity_timestamp_formats_utc_and_local_offsets() {
+        let time = std::time::SystemTime::UNIX_EPOCH;
+        let local_zone =
+            jiff::tz::TimeZone::fixed(jiff::tz::Offset::from_seconds(-18_000).unwrap());
+        assert_eq!(super::activity_timestamp(time, None), "00:00:00 UTC");
+        assert_eq!(
+            super::activity_timestamp(time, Some(&local_zone)),
+            "19:00:00 -05:00"
+        );
+    }
 
     #[test]
     fn dashboard_layout_boundaries() {
