@@ -843,13 +843,11 @@ impl Dashboard {
                         div()
                             .min_w_0()
                             .when(!stack_controls, |filter| filter.flex_1())
-                            .child(Input::new(&self.search).small().cleanable(true)),
+                            .child(Input::new(&self.search).cleanable(true)),
                     )
                     .child(
                         div().w(rems(10.)).max_w_full().flex_shrink_0().child(
-                            Select::new(&self.tube_sort)
-                                .small()
-                                .accessibility_label("Sort tubes by"),
+                            Select::new(&self.tube_sort).accessibility_label("Sort tubes by"),
                         ),
                     ),
             )
@@ -1193,7 +1191,6 @@ impl Dashboard {
                             ]
                             .map(|(queue, label)| {
                                 button(label)
-                                    .when(short, |button| button.small())
                                     .label(label)
                                     .disabled(self.lookup.read(cx).is_busy())
                                     .on_click(cx.listener(move |dashboard, _, window, cx| {
@@ -1216,7 +1213,6 @@ impl Dashboard {
                         action_group()
                             .child(
                                 button("reserve-ready-job")
-                                    .when(short, |button| button.small())
                                     .label("Reserve next")
                                     .disabled(!can_reserve)
                                     .on_click(cx.listener(move |dashboard, _, _, cx| {
@@ -1225,7 +1221,6 @@ impl Dashboard {
                             )
                             .child(
                                 button("tube-pause")
-                                    .when(short, |button| button.small())
                                     .label(if paused { "Resume tube" } else { "Pause" })
                                     .disabled(busy)
                                     .on_click(cx.listener({
@@ -1246,7 +1241,6 @@ impl Dashboard {
                             )
                             .child(
                                 button("make-jobs-ready")
-                                    .when(short, |button| button.small())
                                     .label(if self.kick_task.is_some() {
                                         "Making jobs ready…"
                                     } else {
@@ -1733,7 +1727,6 @@ impl Dashboard {
                     .child(
                         button("toggle-connection-details")
                             .ghost()
-                            .small()
                             .label(if self.error_details_open {
                                 "Hide error details"
                             } else {
@@ -1792,10 +1785,7 @@ impl Dashboard {
                 },
             )
         });
-        let actions = self
-            .send_button(cx)
-            .flex_shrink_0()
-            .when(narrow, |button| button.small());
+        let actions = self.send_button(cx).flex_shrink_0();
         let (top_actions, lower_actions) = if narrow {
             (None, Some(actions.ml_auto()))
         } else {
@@ -1995,7 +1985,6 @@ impl Dashboard {
                     .when_some(reserved_job, |row, id| {
                         row.child(
                             button("view-reserved-job")
-                                .small()
                                 .label("View reserved job")
                                 .flex_shrink_0()
                                 .on_click(cx.listener(move |dashboard, _, window, cx| {
@@ -2006,7 +1995,6 @@ impl Dashboard {
                     .child(
                         button("server-activity")
                             .ghost()
-                            .small()
                             .flex_shrink_0()
                             .label("Activity")
                             .icon(if self.activity_open {

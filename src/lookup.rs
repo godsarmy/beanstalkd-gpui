@@ -877,7 +877,6 @@ fn job_details(
         .gap_2()
         .child(
             toggle
-                .small()
                 .ghost()
                 .label(if open { "Hide details" } else { "Show details" }),
         )
@@ -921,15 +920,9 @@ impl JobLookup {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&self.input).small()),
-                    )
+                    .child(div().min_w_0().flex_1().child(Input::new(&self.input)))
                     .child(
                         button("lookup-job")
-                            .small()
                             .primary()
                             .label("Look up")
                             .disabled(self.is_busy())
