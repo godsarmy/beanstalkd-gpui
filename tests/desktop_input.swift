@@ -41,7 +41,7 @@ if !["text", "capture"].contains(command), NSWorkspace.shared.frontmostApplicati
 
 if command == "key" {
   let keys: [String: UInt16] = ["escape": 53, "return": 36, "pageup": 116, "pagedown": 121,
-    "home": 115, "end": 119, "up": 126, "down": 125, "select-all": 0, "tab": 48]
+    "home": 115, "end": 119, "up": 126, "down": 125, "left": 123, "select-all": 0, "tab": 48]
   guard let key = keys[CommandLine.arguments[3]] else { exit(2) }
   for down in [true, false] {
     let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)

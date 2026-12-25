@@ -17,7 +17,7 @@ use crate::{
     ActivityResult, button,
     jobs::JobsChanged,
     preview,
-    server::{self, JobDetails},
+    server::{self, JobDetails, JobQueue},
 };
 
 #[derive(Clone, Copy)]
@@ -56,6 +56,7 @@ struct JobCard {
     details_open: bool,
     verified: bool,
     status: String,
+    peeked: bool,
 }
 
 fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> bool {
@@ -68,6 +69,7 @@ fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> boo
         card.inspected = inspected;
         card.verified = true;
         card.status = status;
+        card.peeked = false;
         false
     } else {
         cards.insert(
@@ -80,10 +82,23 @@ fn upsert_card(cards: &mut Vec<JobCard>, job: JobDetails, status: String) -> boo
                 details_open: false,
                 verified: true,
                 status,
+                peeked: false,
             },
         );
         true
     }
+}
+
+fn promote_peeked_card(cards: &mut Vec<JobCard>, job: JobDetails) {
+    let index = cards
+        .iter()
+        .position(|card| card.job.stats.id == job.stats.id);
+    upsert_card(cards, job, String::new());
+    if let Some(index) = index.filter(|&index| index > 0) {
+        let card = cards.remove(index);
+        cards.insert(0, card);
+    }
+    cards[0].peeked = true;
 }
 
 #[derive(Default)]
@@ -110,6 +125,7 @@ pub struct JobLookup {
     cards: Vec<JobCard>,
     input_error: String,
     pending: Option<(u64, Option<Action>)>,
+    peeking: Option<JobQueue>,
     task: Option<Task<()>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -136,6 +152,7 @@ impl JobLookup {
             cards: Vec::new(),
             input_error: String::new(),
             pending: None,
+            peeking: None,
             task: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -188,7 +205,7 @@ impl JobLookup {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.is_busy() {
             return;
         }
         let Some(id) = parse_job_id(&self.input.read(cx).value()) else {
@@ -201,24 +218,61 @@ impl JobLookup {
     }
 
     pub fn pending_status(&self) -> Option<String> {
-        self.pending.map(|(id, action)| match action {
-            Some(action) => action.pending().into(),
-            None => format!("Looking up job #{id}…"),
-        })
+        self.peeking
+            .map(|queue| format!("Looking for a {} job…", queue.name()))
+            .or_else(|| {
+                self.pending.map(|(id, action)| match action {
+                    Some(action) => action.pending().into(),
+                    None => format!("Looking up job #{id}…"),
+                })
+            })
     }
 
     pub fn is_busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.peeking.is_some()
     }
 
-    pub fn open_peeked_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn peek(&mut self, tube: String, queue: JobQueue, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
-        self.input
-            .update(cx, |input, cx| input.set_value(id.to_string(), window, cx));
-        self.open_job(id, cx);
-        self.focus_results(window, cx);
+        self.peeking = Some(queue);
+        self.reveal_on_completion.begin();
+        cx.emit(Submitted);
+        cx.notify();
+
+        let address = self.address.clone();
+        let work = cx.background_spawn(async move {
+            let result = server::peek(&address, &tube, queue);
+            (tube, result)
+        });
+        self.task = Some(cx.spawn(async move |lookup, cx| {
+            let (tube, result) = work.await;
+            let _ = lookup.update(cx, |lookup, cx| {
+                lookup.peeking = None;
+                let reveal = lookup.reveal_on_completion.complete();
+                let message = match result {
+                    Ok(Some(job)) => {
+                        let id = job.stats.id;
+                        let anchor = lookup
+                            .cards
+                            .get(lookup.scroll.top_item())
+                            .map(|card| card.job.stats.id);
+                        promote_peeked_card(&mut lookup.cards, job);
+                        if reveal {
+                            lookup.scroll.scroll_to_top_of_item(0);
+                        } else if let Some(index) = anchor.and_then(|id| lookup.card_index(id)) {
+                            lookup.scroll.scroll_to_top_of_item(index);
+                        }
+                        format!("Peeked at job #{id} in tube “{tube}”.")
+                    }
+                    Ok(None) => format!("No {} jobs in tube “{tube}”.", queue.name()),
+                    Err(error) => format!("Couldn’t peek at tube “{tube}”. {error}"),
+                };
+                cx.emit(ActivityResult(message));
+                cx.notify();
+            });
+        }));
     }
 
     fn open_job(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -253,7 +307,7 @@ impl JobLookup {
             move |cx| {
                 check.upgrade().is_some_and(|lookup| {
                     let lookup = lookup.read(cx);
-                    lookup.pending.is_none()
+                    !lookup.is_busy()
                         && lookup.cards.iter().any(|card| {
                             card.job.stats.id == id
                                 && card.job.stats.tube == target
@@ -298,7 +352,7 @@ impl JobLookup {
     }
 
     fn request(&mut self, id: u64, action: Option<Action>, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.is_busy() {
             return;
         }
         let target_tube = self
@@ -403,7 +457,7 @@ impl JobLookup {
         } else {
             stats.state.as_str()
         };
-        let busy = self.pending.is_some();
+        let busy = self.is_busy();
         let queued = card.verified && matches!(state, "ready" | "delayed" | "buried");
         let header_actions = div()
             .flex()
@@ -438,7 +492,12 @@ impl JobLookup {
                 id,
                 state,
                 header_actions,
-                job_metadata(&stats.tube, card.inspected, "Inspected", cx),
+                job_metadata(
+                    &stats.tube,
+                    card.inspected,
+                    if card.peeked { "Peeked" } else { "Inspected" },
+                    cx,
+                ),
             ))
             .when(!card.status.is_empty(), |view| {
                 view.child(div().text_sm().child(card.status.clone()))
@@ -471,7 +530,7 @@ impl JobLookup {
     fn render_actions(&self, card: &JobCard, cx: &mut Context<Self>) -> Div {
         let job = &card.job;
         let id = job.stats.id;
-        let busy = self.pending.is_some();
+        let busy = self.is_busy();
         let row = div()
             .border_t_1()
             .border_color(cx.theme().border)
@@ -559,7 +618,7 @@ impl JobLookup {
     }
 }
 
-pub(crate) fn job_card(cx: &App) -> Div {
+fn job_card(cx: &App) -> Div {
     div()
         .flex_shrink_0()
         .min_w_0()
@@ -572,7 +631,7 @@ pub(crate) fn job_card(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-pub(crate) fn job_header(id: u64, state: &str, controls: Div, metadata: Div) -> Div {
+fn job_header(id: u64, state: &str, controls: Div, metadata: Div) -> Div {
     div()
         .flex()
         .flex_col()
@@ -605,7 +664,7 @@ fn job_title(id: u64, state: &str) -> Div {
         .child(Tag::secondary().small().text_xs().child(state.to_owned()))
 }
 
-pub(crate) fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
+fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let (hour, minute, second) = crate::utc_clock(time);
     let full_time = format!("{label} at {hour:02}:{minute:02}:{second:02} UTC");
@@ -645,10 +704,6 @@ pub(crate) fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) 
                 .child(format!("{label} {hour:02}:{minute:02} UTC"))
                 .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx)),
         )
-}
-
-pub(crate) fn job_metrics(stats: &mamenoki::JobStatistics, short: bool, cx: &App) -> Div {
-    job_metrics_with_reservation(stats, None, short, cx)
 }
 
 fn job_metrics_with_reservation(
@@ -696,7 +751,7 @@ fn job_metric_tiles(
         }))
 }
 
-pub(crate) fn job_details(
+fn job_details(
     stats: &mamenoki::JobStatistics,
     open: bool,
     short: bool,
@@ -759,7 +814,7 @@ impl JobLookup {
                         button("lookup-job")
                             .primary()
                             .label("Look up")
-                            .disabled(self.pending.is_some())
+                            .disabled(self.is_busy())
                             .on_click(cx.listener(|lookup, _, window, cx| {
                                 lookup.submit(cx);
                                 lookup.input.read(cx).focus_handle(cx).focus(window, cx);
@@ -872,6 +927,30 @@ mod tests {
             [2, 1]
         );
         assert_eq!(cards[1].status, "Refreshed");
+    }
+
+    #[test]
+    fn peek_promotes_an_existing_card_and_preserves_its_details_state() {
+        let mut cards = Vec::new();
+        super::promote_peeked_card(&mut cards, job(1, "alpha"));
+        super::promote_peeked_card(&mut cards, job(2, "bravo"));
+        super::promote_peeked_card(&mut cards, job(3, "charlie"));
+        cards[2].details_open = true;
+        let mut updated = job(1, "alpha");
+        updated.stats.priority = 42;
+
+        super::promote_peeked_card(&mut cards, updated);
+
+        assert_eq!(
+            cards
+                .iter()
+                .map(|card| card.job.stats.id)
+                .collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+        assert_eq!(cards[0].job.stats.priority, 42);
+        assert!(cards[0].details_open);
+        assert!(cards[0].peeked);
     }
 
     #[test]

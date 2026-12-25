@@ -79,7 +79,7 @@ impl JobQueue {
     }
 }
 
-pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<Job>, String> {
+pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<JobDetails>, String> {
     if !valid_tube_name(tube) {
         return Err("The server returned an invalid tube name.".to_string());
     }
@@ -90,9 +90,20 @@ pub fn peek(address: &str, tube: &str, queue: JobQueue) -> Result<Option<Job>, S
         if reply != format!("USING {tube}") {
             return Err(format!("Could not select tube. Server replied: {reply}"));
         }
-        read_job(&mut connection, &format!("peek-{}", queue.name()))
+        let Some(job) = read_job(&mut connection, &format!("peek-{}", queue.name()))
             .await
-            .map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))
+            .map_err(|error| format!("Could not peek at a {} job: {error}", queue.name()))?
+        else {
+            return Ok(None);
+        };
+        let stats = read_job_stats(&mut connection, job.id)
+            .await?
+            .filter(|stats| stats.id == job.id && stats.tube == tube)
+            .ok_or_else(|| format!("Job #{} is no longer available in “{tube}”.", job.id))?;
+        Ok(Some(JobDetails {
+            stats,
+            payload: job.payload,
+        }))
     })
 }
 
@@ -125,7 +136,8 @@ pub fn lookup_job(address: &str, id: u64) -> Result<Option<JobDetails>, String> 
     })
 }
 
-pub fn job_stats(address: &str, id: u64) -> Result<Option<JobStatistics>, String> {
+#[cfg(test)]
+fn job_stats(address: &str, id: u64) -> Result<Option<JobStatistics>, String> {
     run_request(async {
         let mut connection = payload_connection(address).await?;
         read_job_stats(&mut connection, id).await
@@ -749,7 +761,7 @@ mod tests {
         let peeked = peek(&endpoint, "integration-test", JobQueue::Ready)
             .unwrap()
             .expect("the selected tube has a ready job");
-        assert_eq!(peeked.id, job_id);
+        assert_eq!(peeked.stats.id, job_id);
         assert_eq!(peeked.payload.text(), Some("hello"));
 
         let looked_up = lookup_job(&endpoint, job_id).unwrap().unwrap();
@@ -790,6 +802,7 @@ mod tests {
             peek(&endpoint, "integration-test", JobQueue::Ready)
                 .unwrap()
                 .unwrap()
+                .stats
                 .id,
             job_id
         );
@@ -841,7 +854,7 @@ mod tests {
         ] {
             assert!(peek(&endpoint, "default", queue).unwrap().is_none());
             let job = peek(&endpoint, "integration-test", queue).unwrap().unwrap();
-            assert_eq!(job.id, id);
+            assert_eq!(job.stats.id, id);
             assert_eq!(job.payload.text(), Some(payload));
 
             let stats = run_request(async {
@@ -909,28 +922,28 @@ mod tests {
             .unwrap()
             .unwrap();
         send_message().unwrap();
-        delay_job(&endpoint, target.id, 60).unwrap();
-        let delayed = lookup_job(&endpoint, target.id).unwrap().unwrap();
+        delay_job(&endpoint, target.stats.id, 60).unwrap();
+        let delayed = lookup_job(&endpoint, target.stats.id).unwrap().unwrap();
         assert_eq!(delayed.stats.state, "delayed");
         assert_eq!(delayed.stats.priority, 812);
         assert_eq!(delayed.stats.delay, 60);
-        assert!(delay_job(&endpoint, target.id, 30).is_err());
+        assert!(delay_job(&endpoint, target.stats.id, 30).is_err());
         let other = consume(&endpoint, "action-test".into()).unwrap().unwrap();
-        assert_ne!(other.job.id, target.id);
+        assert_ne!(other.job.id, target.stats.id);
         assert!(delay_job(&endpoint, other.job.id, 30).is_err());
         assert!(delete_queued(&endpoint, "action-test", other.job.id).is_err());
         assert!(bury_queued(&endpoint, "action-test", other.job.id).is_err());
-        assert!(bury_queued(&endpoint, "default", target.id).is_err());
+        assert!(bury_queued(&endpoint, "default", target.stats.id).is_err());
         assert_eq!(
-            lookup_job(&endpoint, target.id)
+            lookup_job(&endpoint, target.stats.id)
                 .unwrap()
                 .unwrap()
                 .stats
                 .state,
             "delayed"
         );
-        bury_queued(&endpoint, "action-test", target.id).unwrap();
-        let buried = lookup_job(&endpoint, target.id).unwrap().unwrap();
+        bury_queued(&endpoint, "action-test", target.stats.id).unwrap();
+        let buried = lookup_job(&endpoint, target.stats.id).unwrap().unwrap();
         assert_eq!(buried.stats.state, "buried");
         assert_eq!(buried.stats.priority, 812);
 
@@ -946,7 +959,7 @@ mod tests {
             "buried"
         );
         delete_queued(&endpoint, "action-test", other_id).unwrap();
-        delete_queued(&endpoint, "action-test", target.id).unwrap();
+        delete_queued(&endpoint, "action-test", target.stats.id).unwrap();
 
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
@@ -971,6 +984,7 @@ mod tests {
             peek(&endpoint, "action-test", JobQueue::Buried)
                 .unwrap()
                 .unwrap()
+                .stats
                 .id,
             id
         );
@@ -1027,7 +1041,7 @@ mod tests {
             let job = peek(&endpoint, "payload-test", JobQueue::Ready)
                 .unwrap()
                 .unwrap();
-            assert_eq!(job.id, id);
+            assert_eq!(job.stats.id, id);
             assert_eq!(job.payload.as_bytes(), bytes);
             let job = lookup_job(&endpoint, id).unwrap().unwrap();
             assert_eq!(job.stats.state, "ready");
