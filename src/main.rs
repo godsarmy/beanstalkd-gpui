@@ -162,8 +162,13 @@ fn count_width(count: u64) -> Pixels {
     px((count.checked_ilog10().unwrap_or(0) + 1) as f32 * 8.)
 }
 
-fn tube_column_width(panel_width: Pixels) -> Pixels {
-    (panel_width - px(66.)) / 5.
+fn tube_metric_width(
+    panel_width: Pixels,
+    rem_size: Pixels,
+    widest_count: Pixels,
+) -> Option<Pixels> {
+    let max_width = (panel_width - px(66.)) / 5.;
+    (widest_count <= max_width).then(|| (rem_size * 4.25).max(widest_count).min(max_width))
 }
 
 fn tube_counts(tube: &TubeSnapshot) -> Option<[u64; 4]> {
@@ -799,7 +804,7 @@ impl Dashboard {
 impl Dashboard {
     fn tube_toolbar(
         &self,
-        columns: bool,
+        metric_width: Option<Pixels>,
         stack_controls: bool,
         jobs_shortcut: Option<Button>,
         cx: &mut Context<Self>,
@@ -845,7 +850,7 @@ impl Dashboard {
                         ),
                     ),
             )
-            .when(columns, |toolbar| {
+            .when_some(metric_width, |toolbar, width| {
                 toolbar.child(
                     div()
                         .flex()
@@ -857,8 +862,9 @@ impl Dashboard {
                         .text_color(cx.theme().muted_foreground)
                         .child(div().flex_1().min_w_0().child("Tube"))
                         .children(
-                            ["Ready", "Reserved", "Delayed", "Buried"]
-                                .map(|label| div().flex_1().min_w_0().text_right().child(label)),
+                            ["Ready", "Reserved", "Delayed", "Buried"].map(|label| {
+                                div().w(width).flex_shrink_0().text_right().child(label)
+                            }),
                         ),
                 )
             })
@@ -866,11 +872,12 @@ impl Dashboard {
 
     fn tube_rows(
         &self,
-        columns: bool,
+        metric_width: Option<Pixels>,
         panel_width: Pixels,
         short: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let columns = metric_width.is_some();
         let sort = self.current_tube_sort(cx);
         let theme = cx.theme();
         let border = theme.border;
@@ -977,8 +984,8 @@ impl Dashboard {
                                     .iter()
                                     .any(|count| count_width(*count) + px(6.) > cell_width)
                             });
-                        let value_width = if columns {
-                            tube_column_width(panel_width)
+                        let value_width = if let Some(width) = metric_width {
+                            width
                         } else if pairs {
                             (panel_width - px(38.)) / 2.
                         } else {
@@ -992,9 +999,11 @@ impl Dashboard {
                                     (0, TubeSort::Ready(_)) | (3, TubeSort::Buried(_))
                                 );
                                 div()
-                                    .flex_1()
                                     .min_w_0()
-                                    .when(columns, |cell| cell.text_right())
+                                    .when_some(metric_width, |cell, width| {
+                                        cell.w(width).flex_shrink_0().text_right()
+                                    })
+                                    .when(!columns, |cell| cell.flex_1())
                                     .child(
                                         div()
                                             .line_height(px(18.))
@@ -1525,15 +1534,20 @@ impl Render for Dashboard {
             PanelLayout::Stacked => viewport.width * 0.44,
             PanelLayout::Columns => (viewport.width * 0.46).max(px(480.)),
         };
-        let columns = layout == PanelLayout::Columns
-            && self.snapshot.as_ref().is_none_or(|snapshot| {
-                let cell_width = tube_column_width(tube_width);
-                snapshot
-                    .tubes
-                    .iter()
-                    .filter_map(tube_counts)
-                    .all(|counts| counts.iter().all(|count| count_width(*count) <= cell_width))
-            });
+        let metric_width = if layout == PanelLayout::Columns {
+            let widest_count = self
+                .snapshot
+                .iter()
+                .flat_map(|snapshot| &snapshot.tubes)
+                .filter_map(tube_counts)
+                .flatten()
+                .map(count_width)
+                .fold(px(0.), Pixels::max);
+            tube_metric_width(tube_width, window.rem_size(), widest_count)
+        } else {
+            None
+        };
+        let columns = metric_width.is_some();
         if self.columns != columns {
             self.row_scroll
                 .scroll_to_top_of_item(self.row_scroll.top_item());
@@ -1562,7 +1576,7 @@ impl Render for Dashboard {
         };
 
         let filter = self.tube_toolbar(
-            columns,
+            metric_width,
             tube_width < window.rem_size() * 24.,
             (compact && show_tube_list).then(jobs_tab),
             cx,
@@ -1617,7 +1631,7 @@ impl Render for Dashboard {
                 .when(show_tube_list, |workspace| {
                     workspace
                         .child(filter)
-                        .child(self.tube_rows(false, tube_width, short, cx))
+                        .child(self.tube_rows(None, tube_width, short, cx))
                 })
                 .children(jobs)
         } else {
@@ -1638,7 +1652,7 @@ impl Render for Dashboard {
                         .border_r_1()
                         .border_color(border)
                         .child(filter)
-                        .child(self.tube_rows(columns, tube_width, short, cx)),
+                        .child(self.tube_rows(metric_width, tube_width, short, cx)),
                 )
                 .children(jobs)
         };
