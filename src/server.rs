@@ -402,7 +402,11 @@ impl Reservation {
         let id = self.job.id;
         let command = format!("release {id} {} {delay}", self.priority);
         self.finish(command, "RELEASED")?;
-        Ok(format!("Deferred job #{id} for {delay} seconds."))
+        if delay == 0 {
+            Ok(format!("Released job #{id}."))
+        } else {
+            Ok(format!("Deferred job #{id} for {delay} seconds."))
+        }
     }
 
     pub fn cancel(self) -> Result<String, String> {
@@ -918,6 +922,12 @@ mod tests {
         send_message().unwrap();
         let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
         let id = reserved.job.id;
+        assert_eq!(reserved.defer(0).unwrap(), format!("Released job #{id}."));
+        let released = lookup_job(&endpoint, id).unwrap().unwrap();
+        assert_eq!(released.stats.state, "ready");
+        assert_eq!(released.stats.priority, 812);
+        let reserved = consume(&endpoint, "action-test".into()).unwrap().unwrap();
+        assert_eq!(reserved.job.id, id);
         reserved.bury().unwrap();
         let buried = lookup_job(&endpoint, id).unwrap().unwrap();
         assert_eq!(buried.stats.state, "buried");

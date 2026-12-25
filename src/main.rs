@@ -1434,11 +1434,8 @@ impl Dashboard {
         jobs::confirm(
             window,
             cx,
-            "Reserve next ready job",
-            format!(
-                "Reserve the next ready job in {tube} on {}? The job becomes temporarily unavailable to other workers and may differ from the preview.",
-                self.address
-            ),
+            ("Reserve next ready job", "Reserve"),
+            format!("Tube: {tube}. The job is temporarily unavailable to other workers."),
             false,
             move |cx| {
                 guard.upgrade().is_some_and(|dashboard| {

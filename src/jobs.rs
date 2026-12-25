@@ -24,7 +24,7 @@ type SendCallback = Box<dyn Fn(&mut App, bool, String)>;
 pub fn confirm(
     window: &mut Window,
     cx: &mut App,
-    title: &'static str,
+    (title, action_label): (&'static str, &'static str),
     message: String,
     danger: bool,
     valid: impl Fn(&App) -> bool + 'static,
@@ -70,7 +70,7 @@ pub fn confirm(
                     )
                     .child(
                         button("apply-confirmation")
-                            .label(title)
+                            .label(action_label)
                             .disabled(!enabled)
                             .when(danger, |button| button.danger())
                             .on_click(move |_, window, cx| {
@@ -97,7 +97,7 @@ pub fn confirm_delete(
     confirm(
         window,
         cx,
-        "Delete job",
+        ("Delete job", "Delete job"),
         format!("Delete job #{id} from {tube} on {address}? Deletion is permanent."),
         true,
         valid,
@@ -380,6 +380,7 @@ enum WorkerResult {
 }
 
 enum ReservationAction {
+    Release,
     Defer,
     Bury,
     Delete,
@@ -533,27 +534,27 @@ impl Worker {
         );
     }
 
-    fn finish(&mut self, action: ReservationAction, cx: &mut Context<Self>) {
+    fn finish(&mut self, action: ReservationAction, cx: &mut Context<Self>) -> bool {
         if self.busy
             || self
                 .reservation
                 .as_ref()
                 .is_none_or(|reservation| reservation.expires_at <= Instant::now())
         {
-            return;
+            return false;
         }
         let delay = if matches!(action, ReservationAction::Defer) {
             let Ok(delay @ 1..) = self.delay.read(cx).value().trim().parse::<u32>() else {
                 self.status = Some("Enter a delay of at least 1 second.".into());
                 cx.notify();
-                return;
+                return false;
             };
             delay
         } else {
             0
         };
         let Some(reservation) = self.reservation.take() else {
-            return;
+            return false;
         };
         self.expiry_task = None;
         self.tube = None;
@@ -563,6 +564,7 @@ impl Worker {
         );
         self.start(cx, move || {
             match action {
+                ReservationAction::Release => reservation.defer(0),
                 ReservationAction::Defer => reservation.defer(delay),
                 ReservationAction::Bury => reservation.bury(),
                 ReservationAction::Delete => reservation.cancel(),
@@ -570,6 +572,7 @@ impl Worker {
             .map(WorkerResult::Message)
             .map_err(|error| format!("{error} Target: {target}."))
         });
+        true
     }
 
     fn hold_reservation(&mut self, reservation: Box<Reservation>, cx: &mut Context<Self>) {
@@ -651,49 +654,56 @@ impl Render for Worker {
         }
         if let Some(reservation) = &self.reservation {
             let id = reservation.job.id;
-            card = card
-                .child(div().font_semibold().child(format!("Reserved job #{id}")))
-                .child(div().text_sm().child(format!(
-                    "Tube: {} · Reservation expires at the job’s time-to-run limit",
-                    reservation.tube
-                )))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(135.))
-                                .text_sm()
-                                .child("Delay (seconds)")
-                                .child(Input::new(&self.delay)),
-                        )
-                        .child(button("defer").label("Defer").on_click(cx.listener(
-                            |worker, _, _, cx| {
-                                worker.finish(ReservationAction::Defer, cx);
-                            },
-                        )))
-                        .child(
-                            button("bury-reserved")
-                                .label("Bury job")
-                                .on_click(cx.listener(|worker, _, _, cx| {
-                                    worker.finish(ReservationAction::Bury, cx);
-                                })),
-                        )
-                        .child(button("delete-reserved").label("Delete job").on_click(
-                            cx.listener(move |worker, _, window, cx| {
-                                worker.confirm_delete(id, window, cx);
-                            }),
-                        )),
-                )
-                .child(self.viewer.render(
-                    ("reserved-payload", id),
-                    &reservation.job.payload,
-                    ((window.viewport_size().height - px(155.)) / 2.).min(px(220.)),
-                    cx,
-                ));
+            card =
+                card.child(div().font_semibold().child(format!("Reserved job #{id}")))
+                    .child(div().text_sm().child(format!(
+                        "Tube: {} · Reservation expires at the job’s time-to-run limit",
+                        reservation.tube
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(135.))
+                                    .text_sm()
+                                    .child("Delay (seconds)")
+                                    .child(Input::new(&self.delay)),
+                            )
+                            .child(button("defer").label("Defer").on_click(cx.listener(
+                                |worker, _, _, cx| {
+                                    worker.finish(ReservationAction::Defer, cx);
+                                },
+                            )))
+                            .child(button("release-reserved").label("Release").on_click(
+                                cx.listener(|worker, _, window, cx| {
+                                    if worker.finish(ReservationAction::Release, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                            ))
+                            .child(
+                                button("bury-reserved")
+                                    .label("Bury job")
+                                    .on_click(cx.listener(|worker, _, _, cx| {
+                                        worker.finish(ReservationAction::Bury, cx);
+                                    })),
+                            )
+                            .child(button("delete-reserved").label("Delete job").on_click(
+                                cx.listener(move |worker, _, window, cx| {
+                                    worker.confirm_delete(id, window, cx);
+                                }),
+                            )),
+                    )
+                    .child(self.viewer.render(
+                        ("reserved-payload", id),
+                        &reservation.job.payload,
+                        ((window.viewport_size().height - px(155.)) / 2.).min(px(220.)),
+                        cx,
+                    ));
         }
         card.children(self.busy.then_some("Working…"))
             .children(self.status.iter().cloned())
