@@ -126,7 +126,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
         eventually(lambda: not visible("Cancel"), "Expired confirmation did not close")
         assert state(port, 2) == "ready"
         eventually(
-            lambda: visible("Job #2 Ready") and not visible("View reserved job"),
+            lambda: visible("Job #2 Ready"),
             "Expired job card did not return to Ready",
         )
         click("Reserve next")
@@ -150,7 +150,7 @@ def exercise(helper, app_pid, port, *, expiry=False):
     eventually(lambda: visible("Job #1 Reserved", "Delay job", "Bury job"), "Reservation controls did not appear")
     click("Release")
     eventually(lambda: state(port, 1) == "ready", "Release did not return job #1 to Ready")
-    eventually(lambda: visible("Job #1 Ready") and not visible("View reserved job"), "Released job card did not return to Ready")
+    eventually(lambda: visible("Job #1 Ready"), "Released job card did not return to Ready")
     click("Reserve next")
     eventually(lambda: visible("Job #1 Reserved", "Release"), "Reservation controls did not reappear")
     time.sleep(0.4)
@@ -163,16 +163,15 @@ def exercise(helper, app_pid, port, *, expiry=False):
     click("Filter by name")
     ui("type", "bravo").check_returncode()
     eventually(
-        lambda: visible("View reserved job", "bravo") and not visible("default"),
-        "Filtering did not hide the owner while keeping reservation access",
+        lambda: visible("Job #1 Reserved", "Delay job", "bravo") and not visible("default"),
+        "Filtering did not hide the owner tube while leaving the reserved card visible",
     )
-    click("View reserved job")
-    eventually(lambda: visible("Job #1 Reserved", "Delay job"), "Reserved job did not come into view")
+    assert not visible("View reserved job"), "Redundant reservation shortcut is visible"
     click("Delay job")
     eventually(lambda: visible("Delay (seconds)"), "Delay did not prompt for a duration")
     click("Delay job")
     eventually(lambda: state(port, 1) == "delayed", "Delay did not delay job #1")
-    eventually(lambda: visible("Job #1 Delayed") and not visible("View reserved job"), "Delayed job card did not update")
+    eventually(lambda: visible("Job #1 Delayed"), "Delayed job card did not update")
     assert state(port, 2) == "ready", "The other tube's job changed"
 
 

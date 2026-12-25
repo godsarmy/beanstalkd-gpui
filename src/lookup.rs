@@ -513,6 +513,7 @@ impl JobLookup {
         &self,
         card: &JobCard,
         preview_height: Pixels,
+        local_zone: Option<&jiff::tz::TimeZone>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let job = &card.job;
@@ -572,6 +573,7 @@ impl JobLookup {
                     &stats.tube,
                     card.inspected,
                     if card.peeked { "Peeked" } else { "Inspected" },
+                    local_zone,
                     cx,
                 ),
                 cx,
@@ -776,10 +778,19 @@ fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div
         )
 }
 
-fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
+fn job_metadata(
+    tube: &str,
+    time: SystemTime,
+    label: &str,
+    local_zone: Option<&jiff::tz::TimeZone>,
+    cx: &App,
+) -> Div {
+    use crate::{TimestampPrecision, format_timestamp};
+
     let muted = cx.theme().muted_foreground;
-    let (hour, minute, second) = crate::utc_clock(time);
-    let full_time = format!("{label} at {hour:02}:{minute:02}:{second:02} UTC");
+    let short_time = format_timestamp(time, local_zone, TimestampPrecision::Minutes);
+    let full_time = format_timestamp(time, local_zone, TimestampPrecision::Seconds);
+    let tooltip = format!("{label} at {full_time}");
     div()
         .flex()
         .flex_wrap()
@@ -813,8 +824,8 @@ fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
                 .whitespace_nowrap()
                 .text_xs()
                 .text_color(muted)
-                .child(format!("{label} {hour:02}:{minute:02} UTC"))
-                .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx)),
+                .child(format!("{label} {short_time}"))
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
         )
 }
 
@@ -937,7 +948,12 @@ impl JobLookup {
             })
     }
 
-    pub fn results(&self, preview_height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn results(
+        &self,
+        preview_height: Pixels,
+        local_zone: Option<&jiff::tz::TimeZone>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         crate::scroll_frame(("lookup-results-frame", cx.entity_id()), &self.scroll)
             .on_prepaint(self.body_height.measure())
             .child(
@@ -956,7 +972,12 @@ impl JobLookup {
                     body.child("Enter a job ID to search.")
                 })
                 .children(self.cards.iter().map(|card| {
-                    self.render_job(card, self.body_height.preview_cap(preview_height), cx)
+                    self.render_job(
+                        card,
+                        self.body_height.preview_cap(preview_height),
+                        local_zone,
+                        cx,
+                    )
                 })),
             )
     }

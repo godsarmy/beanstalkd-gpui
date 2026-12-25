@@ -997,44 +997,38 @@ impl Render for Connections {
                                                     });
                                             }),
                                     )
-                                    .submenu(
-                                        "Activity timestamps",
-                                        window,
-                                        cx,
-                                        move |menu, _, _| {
-                                            [
-                                                (ActivityTimezone::Utc, "UTC"),
-                                                (ActivityTimezone::Local, "Local time"),
-                                            ]
-                                            .into_iter()
-                                            .fold(
-                                                menu,
-                                                |menu, (timezone, label)| {
-                                                    let owner = timezone_owner.clone();
-                                                    menu.item(
-                                                        PopupMenuItem::new(label)
-                                                            .checked(activity_timezone == timezone)
-                                                            .disabled(unavailable)
-                                                            .on_click(move |_, _, cx| {
-                                                                let _ = owner.update(
-                                                                    cx,
-                                                                    |connections, cx| {
-                                                                        let mut updated =
-                                                                            connections
-                                                                                .profiles
-                                                                                .clone();
-                                                                        updated.activity_timezone =
-                                                                            timezone;
-                                                                        connections
-                                                                            .persist(updated, cx);
-                                                                    },
-                                                                );
-                                                            }),
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )
+                                    .submenu("Timestamp format", window, cx, move |menu, _, _| {
+                                        [
+                                            (ActivityTimezone::Utc, "UTC"),
+                                            (ActivityTimezone::Local, "Local time"),
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            menu,
+                                            |menu, (timezone, label)| {
+                                                let owner = timezone_owner.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(label)
+                                                        .checked(activity_timezone == timezone)
+                                                        .disabled(unavailable)
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = owner.update(
+                                                                cx,
+                                                                |connections, cx| {
+                                                                    let mut updated = connections
+                                                                        .profiles
+                                                                        .clone();
+                                                                    updated.activity_timezone =
+                                                                        timezone;
+                                                                    connections
+                                                                        .persist(updated, cx);
+                                                                },
+                                                            );
+                                                        }),
+                                                )
+                                            },
+                                        )
+                                    })
                                     .submenu("Appearance", window, cx, move |menu, _, _| {
                                         [
                                             (Appearance::System, "System"),

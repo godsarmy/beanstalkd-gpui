@@ -16,7 +16,7 @@ Beanstalkd GPUI is a native macOS, Windows, and Linux client that connects direc
 ## v0.3.0 release baseline
 
 - Tube rows expand inline to show **Actions** and **Stats**. The three Peek actions open a job card in Jobs and leave the queue unchanged.
-- **Reserve next** opens or reveals the reserved job card in Jobs. The header shows **Reserved** and a live countdown. The card’s bottom action row provides **Release**, **Delay job…**, **Bury job**, and **Delete job**. **View reserved job** returns to the card after navigating away. When the reservation expires or its connection closes, the app refreshes the job state and removes the reservation controls.
+- **Reserve next** opens or reveals the reserved job card in Jobs. The header shows **Reserved** and a live countdown. The card’s bottom action row provides **Release**, **Delay job…**, **Bury job**, and **Delete job**. When the reservation expires or its connection closes, the app refreshes the job state and removes the reservation controls.
 - The [README walkthrough](../../README.md#connect-and-inspect) documents the current labels and navigation. The UX review, milestone tracker, and older local regression evidence below record the earlier design and its verification.
 
 Before tagging, check formatting, Clippy, and the Rust tests including the ignored live Beanstalkd integration test. The [native builds workflow](../../.github/workflows/native-builds.yml) runs on `main` and version tags. A version tag publishes a GitHub prerelease when all five native builds succeed.
@@ -74,7 +74,7 @@ Everything above the horizontal rule stays in place. **Jobs (3)** opens the pinn
 
 ## Run locally
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The **Settings** menu includes the auto-refresh interval, activity timestamps, and appearance. Profiles and appearance are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The **Settings** menu includes the auto-refresh interval, timestamp format, and appearance. Profiles and appearance are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -269,7 +269,7 @@ python3 tests/desktop_reservation.py
 ```
 
 - [x] Add unit tests for layout boundaries (799/800 and 1,079/1,080), name filtering, count sorting with ties and unavailable stats, selection by name, lookup deduplication, and view changes during pending requests. Preserve existing server and byte-level preview tests.
-- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Verify **Reserve next** reveals the job card, **View reserved job** returns to it after filtering, and the card updates after release, delay, or expiry. Check the server state and verify Peek leaves a ready job available. Cover canceling deletion from the reserved job card.
+- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Verify **Reserve next** reveals the job card, the card stays accessible in Jobs after filtering, and the card updates after release, delay, or expiry. Check the server state and verify Peek leaves a ready job available. Cover canceling deletion from the reserved job card.
 - [x] Add a desktop scrolling scenario. Extend the helper to set window bounds, scroll over a named panel, and check visible text in each panel separately. Seed 50 distinct tubes with known count differences and at least ten known job IDs. Include long names, JSON, large text, and binary payloads. Use two server tabs with overlapping IDs and distinct payloads to catch cross-tab leaks.
 
 #### Acceptance matrix

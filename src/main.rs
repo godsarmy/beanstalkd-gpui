@@ -1460,35 +1460,34 @@ impl Dashboard {
     }
 }
 
-fn utc_clock(time: SystemTime) -> (u64, u64, u64) {
-    let since_epoch = time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let clock = since_epoch % 86_400;
-    (clock / 3600, clock / 60 % 60, clock % 60)
+#[derive(Clone, Copy)]
+enum TimestampPrecision {
+    Minutes,
+    Seconds,
 }
 
-fn activity_timestamp(time: SystemTime, local_zone: Option<&jiff::tz::TimeZone>) -> String {
-    if let Some(zone) = local_zone
-        && let Ok(timestamp) = jiff::Timestamp::try_from(time)
-    {
-        return timestamp
-            .to_zoned(zone.clone())
-            .strftime("%H:%M:%S %:z")
-            .to_string();
-    }
-    let (hour, minute, second) = utc_clock(time);
-    format!("{hour:02}:{minute:02}:{second:02} UTC")
-}
+fn format_timestamp(
+    time: SystemTime,
+    local_zone: Option<&jiff::tz::TimeZone>,
+    precision: TimestampPrecision,
+) -> String {
+    use TimestampPrecision::{Minutes, Seconds};
 
-fn observation_age(time: SystemTime, label: &str) -> String {
-    let (hour, minute, second) = utc_clock(time);
-    format!("{label} {hour:02}:{minute:02}:{second:02} UTC")
+    let timestamp = jiff::Timestamp::try_from(time).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let (zone, format) = match (local_zone, precision) {
+        (Some(zone), Minutes) => (zone.clone(), "%H:%M %:z"),
+        (Some(zone), Seconds) => (zone.clone(), "%H:%M:%S %:z"),
+        (None, Minutes) => (jiff::tz::TimeZone::UTC, "%H:%M UTC"),
+        (None, Seconds) => (jiff::tz::TimeZone::UTC, "%H:%M:%S UTC"),
+    };
+    timestamp.to_zoned(zone).strftime(format).to_string()
 }
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let local_zone = (self.activity_timezone == profiles::ActivityTimezone::Local)
+            .then(jiff::tz::TimeZone::system);
+        let local_zone = local_zone.as_ref();
         let viewport = window.viewport_size();
         let layout = panel_layout(viewport.width);
         let compact = layout == PanelLayout::Compact;
@@ -1519,7 +1518,7 @@ impl Render for Dashboard {
                     }
                 }),
             )
-            .child(self.server_header(short, viewport.width < px(640.), cx));
+            .child(self.server_header(short, viewport.width < px(640.), local_zone, cx));
         let offline_reservation =
             self.refresh_error.is_some() && self.worker.read(cx).reserved_job_id().is_some();
         if let Some(error) = &self.refresh_error
@@ -1527,7 +1526,7 @@ impl Render for Dashboard {
         {
             return dashboard
                 .child(self.connection_error(error, cx).flex_1())
-                .child(self.activity_footer(viewport.height, cx));
+                .child(self.activity_footer(viewport.height, local_zone, cx));
         }
         let tube_width = match layout {
             PanelLayout::Compact => viewport.width,
@@ -1582,9 +1581,9 @@ impl Render for Dashboard {
             cx,
         );
         let jobs = (!compact || !show_tube_list).then(|| {
-            let results = self
-                .lookup
-                .update(cx, |lookup, cx| lookup.results(preview_height, cx));
+            let results = self.lookup.update(cx, |lookup, cx| {
+                lookup.results(preview_height, local_zone, cx)
+            });
             div()
                 .flex()
                 .flex_col()
@@ -1659,7 +1658,7 @@ impl Render for Dashboard {
 
         dashboard
             .child(workspace)
-            .child(self.activity_footer(viewport.height, cx))
+            .child(self.activity_footer(viewport.height, local_zone, cx))
     }
 }
 
@@ -1761,7 +1760,13 @@ impl Dashboard {
             })
     }
 
-    fn server_header(&self, short: bool, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn server_header(
+        &self,
+        short: bool,
+        narrow: bool,
+        local_zone: Option<&jiff::tz::TimeZone>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let border = cx.theme().border;
         let totals = self.snapshot.as_ref().map(|snapshot| {
             let stats = &snapshot.stats;
@@ -1776,14 +1781,13 @@ impl Dashboard {
         let muted = theme.muted_foreground;
         let offline = self.refresh_error.is_some();
         let updated = self.last_update.map(|time| {
-            observation_age(
-                time,
-                if offline {
-                    "Stale · Updated"
-                } else {
-                    "Updated"
-                },
-            )
+            let label = if offline {
+                "Stale · Updated"
+            } else {
+                "Updated"
+            };
+            let timestamp = format_timestamp(time, local_zone, TimestampPrecision::Seconds);
+            format!("{label} {timestamp}")
         });
         let actions = self.send_button(cx).flex_shrink_0();
         let (top_actions, lower_actions) = if narrow {
@@ -1886,7 +1890,12 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn activity_footer(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
+    fn activity_footer(
+        &self,
+        height: Pixels,
+        local_zone: Option<&jiff::tz::TimeZone>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -1906,7 +1915,6 @@ impl Dashboard {
                 .or_else(|| self.lookup.read(cx).pending_status())
                 .or_else(|| self.activity.front().map(|(_, message)| message.clone()))
         };
-        let reserved_job = self.worker.read(cx).reserved_job_id();
 
         div()
             .flex()
@@ -1915,8 +1923,6 @@ impl Dashboard {
             .border_t_1()
             .border_color(border)
             .when(self.activity_open, |footer| {
-                let local_zone = (self.activity_timezone == profiles::ActivityTimezone::Local)
-                    .then(jiff::tz::TimeZone::system);
                 footer.child(
                     div().h(history_height).flex().flex_col().child(
                         scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
@@ -1934,8 +1940,11 @@ impl Dashboard {
                                 .line_height(rems(1.25))
                                 .children(
                                     self.activity.iter().map(|(time, message)| {
-                                        let timestamp =
-                                            activity_timestamp(*time, local_zone.as_ref());
+                                        let timestamp = format_timestamp(
+                                            *time,
+                                            local_zone,
+                                            TimestampPrecision::Seconds,
+                                        );
                                         div()
                                             .flex()
                                             .gap_2()
@@ -1982,16 +1991,6 @@ impl Dashboard {
                             .when(self.activity_open, |status| status.text_color(muted))
                             .children(status),
                     )
-                    .when_some(reserved_job, |row, id| {
-                        row.child(
-                            button("view-reserved-job")
-                                .label("View reserved job")
-                                .flex_shrink_0()
-                                .on_click(cx.listener(move |dashboard, _, window, cx| {
-                                    dashboard.reveal_reserved_job(id, window, cx);
-                                })),
-                        )
-                    })
                     .child(
                         button("server-activity")
                             .ghost()
@@ -2065,14 +2064,29 @@ mod tests {
     use gpui_kit::px;
 
     #[test]
-    fn activity_timestamp_formats_utc_and_local_offsets() {
-        let time = std::time::SystemTime::UNIX_EPOCH;
-        let local_zone =
-            jiff::tz::TimeZone::fixed(jiff::tz::Offset::from_seconds(-18_000).unwrap());
-        assert_eq!(super::activity_timestamp(time, None), "00:00:00 UTC");
+    fn timestamps_use_the_offset_at_the_observed_instant() {
+        use super::{TimestampPrecision, format_timestamp};
+        use TimestampPrecision::{Minutes, Seconds};
+
+        let zone = jiff::tz::TimeZone::get("America/Toronto").unwrap();
+        let winter = "2026-01-15T02:03:04Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .into();
+        let summer = "2026-07-15T02:03:04Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .into();
+
+        assert_eq!(format_timestamp(winter, None, Seconds), "02:03:04 UTC");
+        assert_eq!(format_timestamp(summer, None, Minutes), "02:03 UTC");
         assert_eq!(
-            super::activity_timestamp(time, Some(&local_zone)),
-            "19:00:00 -05:00"
+            format_timestamp(winter, Some(&zone), Seconds),
+            "21:03:04 -05:00"
+        );
+        assert_eq!(
+            format_timestamp(summer, Some(&zone), Minutes),
+            "22:03 -04:00"
         );
     }
 
