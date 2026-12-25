@@ -105,7 +105,7 @@ pub struct JobLookup {
     address: String,
     input: Entity<InputState>,
     cards: Vec<JobCard>,
-    status: String,
+    input_error: String,
     pending: Option<(u64, Option<Action>)>,
     task: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -121,7 +121,7 @@ impl JobLookup {
         let subscription = cx.subscribe(&input, |lookup, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => lookup.submit(cx),
             InputEvent::Change if lookup.pending.is_none() => {
-                lookup.status.clear();
+                lookup.input_error.clear();
                 cx.notify();
             }
             _ => {}
@@ -131,7 +131,7 @@ impl JobLookup {
             address,
             input,
             cards: Vec::new(),
-            status: String::new(),
+            input_error: String::new(),
             pending: None,
             task: None,
             scroll: ScrollHandle::new(),
@@ -158,7 +158,7 @@ impl JobLookup {
                 self.task = None;
                 self.pending = None;
                 self.reveal_on_completion.leave_view();
-                self.status.clear();
+                self.input_error.clear();
             }
             _ => {}
         }
@@ -189,12 +189,19 @@ impl JobLookup {
             return;
         }
         let Some(id) = parse_job_id(&self.input.read(cx).value()) else {
-            self.status = "Enter a positive job ID using digits only.".into();
+            self.input_error = "Enter a positive job ID using digits only.".into();
             cx.notify();
             return;
         };
 
         self.open_job(id, cx);
+    }
+
+    pub fn pending_status(&self) -> Option<String> {
+        self.pending.map(|(id, action)| match action {
+            Some(action) => action.pending().into(),
+            None => format!("Looking up job #{id}…"),
+        })
     }
 
     pub fn is_busy(&self) -> bool {
@@ -296,11 +303,7 @@ impl JobLookup {
             .map(|card| card.job.stats.tube.clone())
             .unwrap_or_default();
         self.pending = Some((id, action));
-        self.status = if action.is_none() {
-            format!("Looking up job #{id}…")
-        } else {
-            String::new()
-        };
+        self.input_error.clear();
         if let Some(card) = self.card_mut(id) {
             card.delay_input = None;
             card.status = action.map_or("Refreshing job…", Action::pending).into();
@@ -322,8 +325,6 @@ impl JobLookup {
             let _ = lookup.update(cx, |lookup, cx| {
                 lookup.pending = None;
                 let reveal = lookup.reveal_on_completion.complete();
-                let deleted = matches!(action, Some(Action::Delete))
-                    && outcome.as_ref().is_some_and(Result::is_ok);
                 if let Some(outcome) = outcome {
                     let message = match outcome {
                         Ok(message) | Err(message) => message,
@@ -347,25 +348,16 @@ impl JobLookup {
                                 lookup.scroll.scroll_to_top_of_item(anchor + 1);
                             }
                         }
-                        lookup.status.clear();
                     }
-                    Ok(None) => {
-                        lookup.remove_card(id);
-                        lookup.status = if deleted {
-                            String::new()
-                        } else {
-                            format!("Job #{id} was not found.")
-                        };
-                    }
+                    Ok(None) => lookup.remove_card(id),
                     Err(error) => {
                         let status = format!("Could not read job #{id}. {error}");
                         if let Some(card) = lookup.card_mut(id) {
                             card.verified = false;
                             card.status =
                                 format!("{status} Showing the last successful inspection.");
-                            lookup.status.clear();
-                        } else {
-                            lookup.status = status;
+                        } else if action.is_some() {
+                            cx.emit(ActivityResult(status));
                         }
                     }
                 }
@@ -394,14 +386,22 @@ impl JobLookup {
         &self,
         card: &JobCard,
         preview_height: Pixels,
+        reservation: Option<(u64, u64)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let job = &card.job;
         let stats = &job.stats;
         let id = stats.id;
+        let live_time_left = reservation
+            .filter(|(reserved_id, _)| *reserved_id == id)
+            .map(|(_, seconds)| seconds);
+        let state = if live_time_left.is_some() {
+            "reserved"
+        } else {
+            stats.state.as_str()
+        };
         let busy = self.pending.is_some();
-        let queued =
-            card.verified && matches!(stats.state.as_str(), "ready" | "delayed" | "buried");
+        let queued = card.verified && matches!(state, "ready" | "delayed" | "buried");
         let header_actions = div()
             .flex()
             .flex_wrap()
@@ -433,7 +433,7 @@ impl JobLookup {
             .id(("lookup-card", id))
             .child(job_header(
                 id,
-                &stats.state,
+                state,
                 header_actions,
                 job_metadata(&stats.tube, card.inspected, "Inspected", cx),
             ))
@@ -444,7 +444,12 @@ impl JobLookup {
                 card.viewer
                     .render(("lookup-payload", id), &job.payload, preview_height, cx),
             )
-            .child(job_metrics(stats, false, cx))
+            .child(job_metrics_with_reservation(
+                stats,
+                live_time_left,
+                false,
+                cx,
+            ))
             .child(job_details(
                 stats,
                 card.details_open,
@@ -626,10 +631,23 @@ pub(crate) fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) 
 }
 
 pub(crate) fn job_metrics(stats: &mamenoki::JobStatistics, short: bool, cx: &App) -> Div {
-    let time_left = match stats.state.as_str() {
-        "delayed" => Some(("Delay remaining", format!("{} s", stats.time_left))),
-        "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
-        _ => None,
+    job_metrics_with_reservation(stats, None, short, cx)
+}
+
+fn job_metrics_with_reservation(
+    stats: &mamenoki::JobStatistics,
+    live_time_left: Option<u64>,
+    short: bool,
+    cx: &App,
+) -> Div {
+    let time_left = if let Some(seconds) = live_time_left {
+        Some(("Reservation remaining", format!("{seconds} s")))
+    } else {
+        match stats.state.as_str() {
+            "delayed" => Some(("Delay remaining", format!("{} s", stats.time_left))),
+            "reserved" => Some(("Reservation remaining", format!("{} s", stats.time_left))),
+            _ => None,
+        }
     };
     job_metric_tiles(
         [
@@ -731,12 +749,17 @@ impl JobLookup {
                             })),
                     ),
             )
-            .when(!self.status.is_empty(), |view| {
-                view.child(div().text_sm().child(self.status.clone()))
+            .when(!self.input_error.is_empty(), |view| {
+                view.child(div().text_sm().child(self.input_error.clone()))
             })
     }
 
-    pub fn results(&self, preview_height: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn results(
+        &self,
+        preview_height: Pixels,
+        reservation: Option<(u64, u64)>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         crate::scroll_frame(("lookup-results-frame", cx.entity_id()), &self.scroll)
             .on_prepaint(self.body_height.measure())
             .child(
@@ -755,7 +778,12 @@ impl JobLookup {
                     body.child("Enter a job ID to search this server.")
                 })
                 .children(self.cards.iter().map(|card| {
-                    self.render_job(card, self.body_height.preview_cap(preview_height), cx)
+                    self.render_job(
+                        card,
+                        self.body_height.preview_cap(preview_height),
+                        reservation,
+                        cx,
+                    )
                 })),
             )
     }

@@ -436,32 +436,13 @@ impl Worker {
         }
     }
 
-    pub fn status(&self) -> Option<String> {
-        if self.busy {
-            Some(self.tube.as_ref().map_or_else(
-                || "Working…".into(),
+    pub fn pending_status(&self) -> Option<String> {
+        self.busy.then(|| {
+            self.tube.as_ref().map_or_else(
+                || "Updating reservation…".into(),
                 |tube| format!("Reserving the next ready job in {tube}…"),
-            ))
-        } else {
-            self.status.clone()
-        }
-    }
-
-    pub fn general_status(&self) -> Option<String> {
-        self.tube.is_none().then(|| self.status()).flatten()
-    }
-
-    pub fn reservation_status(&self, tube: &str) -> Option<String> {
-        (self.tube.as_deref() == Some(tube))
-            .then(|| self.status())
-            .flatten()
-    }
-
-    pub fn clear_reservation_status(&mut self, tube: &str) {
-        if !self.busy && self.tube.as_deref() == Some(tube) {
-            self.tube = None;
-            self.status = None;
-        }
+            )
+        })
     }
 
     pub fn reserved_job_id(&self) -> Option<u64> {
@@ -599,9 +580,9 @@ impl Worker {
             }
             let _ = worker.update(cx, |worker, cx| {
                 worker.reservation = None;
-                let message = format!("Reservation for job #{id} expired.");
-                worker.status = Some(message.clone());
-                cx.emit(ActivityResult(message));
+                cx.emit(ActivityResult(format!(
+                    "Reservation for job #{id} expired."
+                )));
                 cx.emit(JobsChanged);
                 cx.notify();
             });
@@ -632,8 +613,8 @@ impl Worker {
                         None
                     }
                     Ok(WorkerResult::Message(message)) | Err(message) => {
-                        cx.emit(ActivityResult(message.clone()));
-                        Some(message)
+                        cx.emit(ActivityResult(message));
+                        None
                     }
                 };
                 cx.emit(JobsChanged);
@@ -656,13 +637,15 @@ impl Render for Worker {
                 .border_1()
                 .border_color(cx.theme().border);
         }
-        if let Some(reservation) = &self.reservation {
-            let id = reservation.job.id;
+        if let Some(reservation) = &self.reservation
+            && let Some(summary) = self.summary()
+        {
+            let id = summary.id;
             card = card
                 .child(div().font_semibold().child(format!("Reserved job #{id}")))
                 .child(div().text_sm().child(format!(
-                    "Tube: {} · Reservation expires at the job’s time-to-run limit",
-                    reservation.tube
+                    "Tube: {} · {} s left",
+                    summary.tube, summary.seconds
                 )))
                 .child(
                     div()
