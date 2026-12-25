@@ -3,7 +3,7 @@ use std::{collections::VecDeque, sync::Arc, time::SystemTime};
 use gpui_kit::{
     base::{Disableable, ElementExt, StyledExt},
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, ColorName, Sizable,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
         tag::Tag,
@@ -753,6 +753,10 @@ fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div
         .text_xs()
         .when(state == "reserved", |badge| {
             badge.text_color(crate::reserved_status_color(cx))
+        })
+        .when(state == "buried", |badge| {
+            let shade = if cx.theme().is_dark() { 400 } else { 800 };
+            badge.text_color(ColorName::Amber.scale(shade))
         });
     let state = match state {
         "ready" => "Ready",

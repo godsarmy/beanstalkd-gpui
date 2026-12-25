@@ -25,7 +25,7 @@ Choose an archive from the [GitHub releases](https://github.com/godsarmy/beansta
 - **Pause** prompts for a duration and blocks new reservations on that tube. You can still Peek during the pause. **Resume tube** ends the pause early. **Kick Jobs** moves up to the specified number of buried jobs to Ready, or delayed jobs if none are buried. The expanded tube’s **Stats** section shows its worker and job counts.
 - **Send job** opens the composer with the selected tube or `default`. The editable Tube field suggests recent destinations for that server. The form includes priority, delay, and time to run.
 
-Server tabs use a green checkmark for connected servers and a red icon for offline servers. The connection error heading is also red. Blue **Reserved** text identifies the reservation in Jobs and on its server tab. The state labels and icons are available in both Light and Dark appearance.
+Server tabs use a green checkmark for connected servers and a red icon for offline servers. The connection error heading is also red. Blue **Reserved** text identifies the reservation in Jobs and on its server tab. Amber **Buried** text in Jobs marks a job that needs an explicit action to return to Ready. The state labels and icons are available in both Light and Dark appearance.
 
 The bottom status strip shows the latest action result for the current server tab. Select **Activity** to open the scrollable history and see the activity count. The history shows the latest 100 results per tab, newest first. Timestamps default to UTC. Choose **Settings → Timestamp format → Local time** to display activity, dashboard updates, and job inspection times in your system timezone with its UTC offset. Routine auto-refresh successes are omitted.
 
