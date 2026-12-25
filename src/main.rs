@@ -294,6 +294,7 @@ enum TubeAction {
 
 struct Dashboard {
     address: String,
+    connections: WeakEntity<Connections>,
     snapshot: Option<ServerSnapshot>,
     refresh_error: Option<SnapshotError>,
     error_details_open: bool,
@@ -341,6 +342,7 @@ struct Dashboard {
 impl Dashboard {
     fn new(
         address: String,
+        connections: WeakEntity<Connections>,
         refresh_seconds: u32,
         activity_timezone: profiles::ActivityTimezone,
         window: &mut Window,
@@ -425,6 +427,7 @@ impl Dashboard {
         ];
         let mut dashboard = Self {
             address,
+            connections,
             snapshot: None,
             refresh_error: None,
             error_details_open: false,
@@ -1672,15 +1675,27 @@ impl Dashboard {
             .on_click(cx.listener(move |dashboard, _, window, cx| {
                 dashboard.send_focus.focus(window, cx);
                 let owner = cx.weak_entity();
+                let connections = dashboard.connections.clone();
+                let address = dashboard.address.clone();
+                let recent_tubes = connections.upgrade().map_or_else(Vec::new, |connections| {
+                    connections.read(cx).recent_sent_tubes(&address).to_vec()
+                });
                 jobs::open_composer(
-                    dashboard.address.clone(),
+                    address.clone(),
                     dashboard
                         .selected_tube
                         .clone()
                         .unwrap_or_else(|| "default".into()),
+                    recent_tubes,
                     window,
                     cx,
-                    move |cx, success, status| {
+                    move |cx, sent_tube, status| {
+                        let success = sent_tube.is_some();
+                        if let Some(tube) = sent_tube {
+                            let _ = connections.update(cx, |connections, cx| {
+                                connections.record_sent_tube(&address, tube, cx);
+                            });
+                        }
                         let _ = owner.update(cx, |dashboard, cx| {
                             dashboard.record_activity(status, cx);
                             if success {

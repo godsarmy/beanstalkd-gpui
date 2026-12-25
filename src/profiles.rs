@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs, io,
     net::Ipv6Addr,
     path::{Path, PathBuf},
@@ -98,6 +99,8 @@ pub struct Profiles {
     #[serde(default)]
     pub recent: Vec<usize>,
     #[serde(default)]
+    sent_tubes: HashMap<String, Vec<String>>,
+    #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
     pub activity_timezone: ActivityTimezone,
@@ -111,6 +114,7 @@ impl Default for Profiles {
             entries: Vec::new(),
             active: None,
             recent: Vec::new(),
+            sent_tubes: HashMap::new(),
             appearance: Appearance::System,
             activity_timezone: ActivityTimezone::default(),
             refresh_seconds: DEFAULT_REFRESH_SECONDS,
@@ -134,6 +138,17 @@ impl Profiles {
         self.recent.retain(|previous| *previous != index);
         self.recent.insert(0, index);
         self.recent.truncate(3);
+    }
+
+    pub fn recent_sent_tubes(&self, address: &str) -> &[String] {
+        self.sent_tubes.get(address).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn record_sent_tube(&mut self, address: &str, tube: String) {
+        let tubes = self.sent_tubes.entry(address.to_owned()).or_default();
+        tubes.retain(|previous| *previous != tube);
+        tubes.insert(0, tube);
+        tubes.truncate(5);
     }
 
     pub fn add_profile(&mut self, profile: Profile) -> Result<(), String> {
@@ -198,6 +213,13 @@ pub fn load(path: &Path) -> Result<Profiles, String> {
         }
     }
     profiles.select(stored.active);
+    for (address, tubes) in stored.sent_tubes {
+        for tube in tubes.into_iter().rev() {
+            if crate::server::valid_tube_name(&tube) {
+                profiles.record_sent_tube(&address, tube);
+            }
+        }
+    }
     profiles.appearance = stored.appearance;
     profiles.activity_timezone = stored.activity_timezone;
     if stored.refresh_seconds > 0 {
@@ -232,6 +254,26 @@ mod tests {
         assert!(Profile::from_fields("Local", "[localhost]", "11300").is_err());
         assert!(Profile::from_fields("Local", "localhost", "0").is_err());
         assert!(Profile::from_fields("Local", "localhost", "65536").is_err());
+    }
+
+    #[test]
+    fn persists_the_last_five_distinct_sent_tubes_per_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let mut profiles = Profiles::default();
+        for tube in ["a", "b", "c", "d", "e", "f", "c"] {
+            profiles.record_sent_tube("localhost:11300", tube.into());
+        }
+        profiles.record_sent_tube("localhost:11301", "other".into());
+        save(&path, &profiles).unwrap();
+
+        let restored = load(&path).unwrap();
+        assert_eq!(
+            restored.recent_sent_tubes("localhost:11300"),
+            ["c", "f", "e", "d", "b"]
+        );
+        assert_eq!(restored.recent_sent_tubes("localhost:11301"), ["other"]);
+        assert!(restored.recent_sent_tubes("localhost:11302").is_empty());
     }
 
     #[test]

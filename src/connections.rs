@@ -232,9 +232,11 @@ impl Connections {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ServerTab {
+        let connections = cx.weak_entity();
         let dashboard = cx.new(|cx| {
             Dashboard::new(
                 address,
+                connections,
                 profiles.refresh_seconds,
                 profiles.activity_timezone,
                 window,
@@ -708,6 +710,18 @@ impl Connections {
                         ),
                 )
         });
+    }
+
+    pub(crate) fn recent_sent_tubes(&self, address: &str) -> &[String] {
+        self.profiles.recent_sent_tubes(address)
+    }
+
+    pub(crate) fn record_sent_tube(&mut self, address: &str, tube: String, cx: &mut Context<Self>) {
+        let mut updated = self.profiles.clone();
+        updated.record_sent_tube(address, tube);
+        if updated != self.profiles && !self.persist(updated.clone(), cx) {
+            self.profiles = updated;
+        }
     }
 
     fn persist(&mut self, updated: Profiles, cx: &mut Context<Self>) -> bool {

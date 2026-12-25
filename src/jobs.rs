@@ -3,10 +3,11 @@ use std::time::Instant;
 use gpui_kit::{
     base::Disableable,
     component::{
-        ActiveTheme, WindowExt,
+        ActiveTheme, IndexPath, WindowExt,
         button::ButtonVariants,
         dialog::DialogId,
-        input::{Input, InputState, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        list::{ListDelegate, ListEvent, ListItem, ListState},
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
@@ -21,7 +22,7 @@ use crate::{
 pub struct JobsChanged;
 pub struct JobReserved(pub std::sync::Arc<server::JobDetails>);
 pub struct ReservationEnded(pub u64);
-type SendCallback = Box<dyn Fn(&mut App, bool, String)>;
+type SendCallback = Box<dyn Fn(&mut App, Option<String>, String)>;
 
 pub fn confirm(
     window: &mut Window,
@@ -110,13 +111,39 @@ pub fn confirm_delete(
 pub fn open_composer(
     address: String,
     tube: String,
+    recent_tubes: Vec<String>,
     window: &mut Window,
     cx: &mut App,
-    on_change: impl Fn(&mut App, bool, String) + 'static,
+    on_change: impl Fn(&mut App, Option<String>, String) + 'static,
 ) {
+    let input = field(&tube, window, cx);
+    let tube_suggestions = (!recent_tubes.is_empty()).then(|| {
+        cx.new(|cx| {
+            ListState::new(
+                TubeSuggestions {
+                    input: input.clone(),
+                    initial_tube: tube,
+                    recent_tubes,
+                    matches: Vec::new(),
+                    selected: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
     let composer = cx.new(|cx| Composer {
+        _tube_blur: tube_suggestions.as_ref().map(|suggestions| {
+            let suggestions = suggestions.clone();
+            cx.subscribe_in(&input, window, move |_, _, event, window, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    suggestions.update(cx, |list, cx| list.set_selected_index(None, window, cx));
+                }
+            })
+        }),
         address,
-        tube: field(&tube, window, cx),
+        tube: input,
+        tube_suggestions,
         payload: cx.new(|cx| {
             let rows = if window.viewport_size().height < px(440.) {
                 2
@@ -153,9 +180,82 @@ fn field(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()))
 }
 
+struct TubeSuggestions {
+    input: Entity<InputState>,
+    initial_tube: String,
+    recent_tubes: Vec<String>,
+    matches: Vec<usize>,
+    selected: Option<IndexPath>,
+}
+
+impl ListDelegate for TubeSuggestions {
+    type Item = ListItem;
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        self.matches = self
+            .recent_tubes
+            .iter()
+            .enumerate()
+            .filter(|(_, tube)| query == self.initial_tube || tube.contains(query))
+            .map(|(index, _)| index)
+            .collect();
+        Task::ready(())
+    }
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.matches.len()
+    }
+
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        let index = *self.matches.get(ix.row)?;
+        Some(self.recent_tubes[index].clone().into())
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let index = *self.matches.get(ix.row)?;
+        Some(
+            ListItem::new(index).child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.recent_tubes[index].clone()),
+            ),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = ix;
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        if let Some(&index) = self.selected.take().and_then(|ix| self.matches.get(ix.row)) {
+            let tube = &self.recent_tubes[index];
+            self.input
+                .update(cx, |input, cx| input.replace_all(tube.as_str(), window, cx));
+        }
+    }
+}
+
 struct Composer {
     address: String,
     tube: Entity<InputState>,
+    tube_suggestions: Option<Entity<ListState<TubeSuggestions>>>,
+    _tube_blur: Option<Subscription>,
     payload: Entity<TextareaState>,
     priority: Entity<InputState>,
     delay: Entity<InputState>,
@@ -209,6 +309,7 @@ impl Composer {
         self.error = None;
         cx.notify();
         let target = format!("{tube} on {address}");
+        let sent_tube = tube.clone();
         let work = cx.background_spawn(async move {
             server::send(
                 &address,
@@ -225,7 +326,7 @@ impl Composer {
             let result = work.await;
             let _ = composer.update_in(cx, |composer, window, cx| match result {
                 Ok(message) => {
-                    (composer.on_change)(cx, true, message);
+                    (composer.on_change)(cx, Some(sent_tube), message);
                     if let Some(id) = composer.dialog_id {
                         window.close_dialog_by_id(id, cx);
                     }
@@ -233,7 +334,7 @@ impl Composer {
                 Err(error) => {
                     composer.busy = false;
                     let status = format!("{error} Target: {target}.");
-                    (composer.on_change)(cx, false, status.clone());
+                    (composer.on_change)(cx, None, status.clone());
                     composer.error = Some(status);
                     composer.scroll.scroll_to_bottom();
                     cx.notify();
@@ -280,9 +381,39 @@ impl Render for Composer {
             )
             .child(
                 div()
+                    .when_some(self.tube_suggestions.clone(), |field, suggestions| {
+                        field.capture_key_down(move |event, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key != "enter"
+                                || key.modifiers.platform
+                                || key.modifiers.control
+                                || key.modifiers.alt
+                                || key.modifiers.shift
+                            {
+                                return;
+                            }
+                            // Some platforms leave Enter unbound inside the dialog.
+                            if let Some(index) = suggestions.read(cx).delegate().selected {
+                                suggestions.update(cx, |list, cx| {
+                                    list.delegate_mut().confirm(false, window, cx);
+                                    list.set_selected_index(None, window, cx);
+                                    cx.emit(ListEvent::Confirm(index));
+                                    cx.notify();
+                                });
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
                     .flex_shrink_0()
                     .child("Tube")
-                    .child(Input::new(&self.tube).disabled(self.busy)),
+                    .child(
+                        Input::new(&self.tube)
+                            .aria_label("Tube")
+                            .disabled(self.busy)
+                            .when_some(self.tube_suggestions.as_ref(), |input, suggestions| {
+                                input.list(suggestions)
+                            }),
+                    ),
             )
             .child(
                 div()
