@@ -1284,7 +1284,7 @@ impl Dashboard {
                     .child(
                         button("tube-pause")
                             .when(short, |button| button.small())
-                            .label(if paused { "Resume tube" } else { "Pause tube" })
+                            .label(if paused { "Resume tube" } else { "Pause" })
                             .disabled(busy)
                             .on_click(cx.listener({
                                 let name = tube.name.clone();
@@ -1417,13 +1417,14 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
-        let (field, title, description, label, invalid_message) = match action {
+        let (field, title, action_label, description, label, invalid_message) = match action {
             TubeAction::Pause => (
                 self.pause_seconds.clone(),
                 "Pause tube",
-                "Pausing blocks new reservations. You can still inspect queued jobs with Peek.",
+                "Pause",
+                "Blocks new reservations.",
                 "Duration (seconds)",
-                "Enter a positive whole number of seconds.",
+                "Enter at least 1 second as a whole number.",
             ),
             TubeAction::MakeJobsReady => (
                 cx.new(|cx| {
@@ -1432,15 +1433,13 @@ impl Dashboard {
                     input
                 }),
                 "Make jobs ready",
+                "Make jobs ready",
                 "Moves buried jobs to Ready. If none are buried, moves delayed jobs early.",
                 "Job limit",
                 "Enter a whole number from 1 to 4,294,967,295.",
             ),
         };
-        let scope = match action {
-            TubeAction::Pause => format!("{tube} on {}", self.address),
-            TubeAction::MakeJobsReady => format!("Tube: {tube}"),
-        };
+        let scope = format!("Tube: {tube}");
         let validation = cx.new(|_| false);
         window.open_dialog(cx, move |dialog, _, cx| {
             let input = field.clone();
@@ -1482,29 +1481,33 @@ impl Dashboard {
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(button("apply-tube-action").primary().label(title).on_click(
-                            move |_, window, cx| {
-                                let Ok(value @ 1..) = input.read(cx).value().trim().parse::<u32>()
-                                else {
-                                    error.update(cx, |invalid, cx| {
-                                        *invalid = true;
-                                        cx.notify();
+                        .child(
+                            button("apply-tube-action")
+                                .primary()
+                                .label(action_label)
+                                .on_click(move |_, window, cx| {
+                                    let Ok(value @ 1..) =
+                                        input.read(cx).value().trim().parse::<u32>()
+                                    else {
+                                        error.update(cx, |invalid, cx| {
+                                            *invalid = true;
+                                            cx.notify();
+                                        });
+                                        input.update(cx, |input, cx| input.focus(window, cx));
+                                        window.refresh();
+                                        return;
+                                    };
+                                    window.close_dialog(cx);
+                                    let _ = owner.update(cx, |dashboard, cx| match action {
+                                        TubeAction::Pause => {
+                                            dashboard.apply_pause(tube.clone(), value, cx)
+                                        }
+                                        TubeAction::MakeJobsReady => {
+                                            dashboard.make_jobs_ready(tube.clone(), value, cx)
+                                        }
                                     });
-                                    input.update(cx, |input, cx| input.focus(window, cx));
-                                    window.refresh();
-                                    return;
-                                };
-                                window.close_dialog(cx);
-                                let _ = owner.update(cx, |dashboard, cx| match action {
-                                    TubeAction::Pause => {
-                                        dashboard.apply_pause(tube.clone(), value, cx)
-                                    }
-                                    TubeAction::MakeJobsReady => {
-                                        dashboard.make_jobs_ready(tube.clone(), value, cx)
-                                    }
-                                });
-                            },
-                        )),
+                                }),
+                        ),
                 )
         });
     }
