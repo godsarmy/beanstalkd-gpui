@@ -1242,9 +1242,9 @@ impl Dashboard {
                             .child(
                                 button("make-jobs-ready")
                                     .label(if self.kick_task.is_some() {
-                                        "Making jobs ready…"
+                                        "Kicking jobs…"
                                     } else {
-                                        "Make jobs ready"
+                                        "Kick Jobs"
                                     })
                                     .disabled(self.kick_task.is_some())
                                     .on_click(cx.listener({
@@ -1326,8 +1326,8 @@ impl Dashboard {
                 ))
                 .child(group(
                     "Jobs",
-                    rems(23.),
-                    rems(11.25),
+                    rems(20.),
+                    rems(9.75),
                     &[
                         ("Urgent among ready", stats.jobs_urgent.to_string()),
                         ("Created since startup", stats.total_jobs.to_string()),
@@ -1379,8 +1379,8 @@ impl Dashboard {
                     input.set_value("1", window, cx);
                     input
                 }),
-                "Make jobs ready",
-                "Make jobs ready",
+                "Kick Jobs",
+                "Kick",
                 "Moves buried jobs to Ready. If none are buried, moves delayed jobs early.",
                 "Job limit",
                 "Enter a whole number from 1 to 4,294,967,295.",
