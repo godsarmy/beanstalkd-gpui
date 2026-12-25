@@ -335,7 +335,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     click("batch-00")
     click("Peek Ready")
     eventually(
-        lambda: right() == "Job #1" and visible("draft id", "Primary payload", "Jobs (10)"),
+        lambda: right() == "Job #1" and visible("draft id", "Primary payload", "10 jobs shown"),
         "Peek did not promote the existing job while preserving the draft and job count",
     )
     ui("connection-menu").check_returncode()

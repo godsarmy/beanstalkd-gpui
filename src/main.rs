@@ -34,6 +34,17 @@ fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id).active(|style| style.opacity(0.60))
 }
 
+fn pane_heading(title: &'static str, count: Option<String>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .child(div().flex_shrink_0().font_semibold().child(title))
+        .children(count.map(|count| div().text_color(cx.theme().muted_foreground).child(count)))
+}
+
 fn tube_icon(cx: &App) -> Icon {
     Icon::from(assets::IconName::Layers)
         .small()
@@ -793,7 +804,6 @@ impl Dashboard {
         jobs_shortcut: Option<Button>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let muted = cx.theme().muted_foreground;
         let tube_count = self.snapshot.as_ref().map(|snapshot| {
             let total = snapshot.tubes.len();
             if self.search.read(cx).value().trim().is_empty() {
@@ -812,20 +822,7 @@ impl Dashboard {
             .px_2()
             .flex_shrink_0()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .font_semibold()
-                            .child("Tubes"),
-                    )
-                    .children(
-                        tube_count.map(|count| div().text_sm().text_color(muted).child(count)),
-                    )
+                pane_heading("Tubes", tube_count, cx)
                     .children(jobs_shortcut.map(|button| div().ml_auto().child(button))),
             )
             .child(
@@ -857,7 +854,7 @@ impl Dashboard {
                         .pr(px(13.))
                         .gap_2()
                         .text_xs()
-                        .text_color(muted)
+                        .text_color(cx.theme().muted_foreground)
                         .child(div().flex_1().min_w_0().child("Tube"))
                         .children(
                             ["Ready", "Reserved", "Delayed", "Buried"]
@@ -1547,10 +1544,14 @@ impl Render for Dashboard {
             ((viewport.height - px(if short { 185. } else { 235. })) / 2.).clamp(px(32.), px(220.));
         let lookup_form = self.lookup.clone();
         let jobs_count = lookup_form.read(cx).count();
+        let jobs_count_label = match jobs_count {
+            1 => "1 job shown".to_owned(),
+            count => format!("{count} jobs shown"),
+        };
         let show_tube_list = !offline_reservation && (!compact || !self.compact_inspector);
         let jobs_tab = || {
             button("lookup-inspector")
-                .label(format!("Jobs ({jobs_count})"))
+                .label("Jobs")
                 .on_click(cx.listener(|dashboard, _, window, cx| {
                     dashboard.compact_inspector = true;
                     cx.notify();
@@ -1578,26 +1579,18 @@ impl Render for Dashboard {
                 .min_h_0()
                 .gap_1()
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
+                    pane_heading("Jobs", Some(jobs_count_label), cx)
                         .px_2()
                         .flex_shrink_0()
                         .when(compact && !offline_reservation, |heading| {
-                            heading.child(button("back-to-tubes").label("Back to tubes").on_click(
-                                cx.listener(|dashboard, _, window, cx| {
-                                    dashboard.back_to_tubes(window, cx)
-                                }),
+                            heading.child(div().ml_auto().child(
+                                button("back-to-tubes").label("Back to tubes").on_click(
+                                    cx.listener(|dashboard, _, window, cx| {
+                                        dashboard.back_to_tubes(window, cx)
+                                    }),
+                                ),
                             ))
-                        })
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .child(format!("Jobs ({jobs_count})")),
-                        ),
+                        }),
                 )
                 .child(lookup_form)
                 .children(

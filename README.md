@@ -16,7 +16,7 @@ Choose an archive from the [GitHub releases](https://github.com/godsarmy/beansta
 
 1. Choose **New connection** on the welcome screen. For a local Beanstalkd instance, use host `127.0.0.1` and port `11300`. Use **+** for new or recent connections, or open **All connections** to find any saved profile.
 2. Type in **Filter by name** to narrow the tube list as you type. Use the adjacent sort dropdown to order tubes by name, ready jobs, or buried jobs. In a narrow pane, the sort dropdown moves below the filter. Select a tube to expand its details and close the previous tube. Use the chevron to collapse the details and keep the tube selected. Select **Peek Ready**, **Peek Delayed**, or **Peek Buried** to display the next job in the Jobs pane without reserving it.
-3. Enter a known ID in **Find job by ID** and select **Look up** to search all tubes on that server. Each server tab retains its job cards. Peeking moves the job to the top of the list and updates its card if it is already there. In a narrow window, use **Jobs (n)** and **Back to tubes** to move between the two views.
+3. Enter a known ID in **Find job by ID** and select **Look up** to search all tubes on that server. Each server tab retains its job cards. Peeking moves the job to the top of the list and updates its card if it is already there. In a narrow window, use **Jobs** and **Back to tubes** to move between the two views.
 4. Use **Refresh** or turn on **Auto-refresh** to update counts. Set the interval under **Settings → Auto-refresh interval**. The default is five seconds. If the server goes offline, the last successful counts are labeled stale. Select **Retry** to reconnect in place.
 
 ## Manage tubes and jobs
