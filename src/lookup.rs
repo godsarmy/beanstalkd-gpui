@@ -561,13 +561,6 @@ impl JobLookup {
                     })),
             );
 
-        let (tube, observed_at) = job_metadata(
-            &stats.tube,
-            card.inspected,
-            if card.peeked { "Peeked" } else { "Inspected" },
-            cx,
-        );
-
         job_card(cx)
             .id(("lookup-card", id))
             .child(job_header(
@@ -575,7 +568,12 @@ impl JobLookup {
                 state,
                 live_time_left,
                 header_actions,
-                (tube, observed_at),
+                job_metadata(
+                    &stats.tube,
+                    card.inspected,
+                    if card.peeked { "Peeked" } else { "Inspected" },
+                    cx,
+                ),
                 cx,
             ))
             .when(!card.status.is_empty(), |view| {
@@ -728,7 +726,7 @@ fn job_header(
     state: &str,
     live_time_left: Option<u64>,
     controls: Div,
-    (tube, observed_at): (Div, Stateful<Div>),
+    metadata: Div,
     cx: &App,
 ) -> Div {
     div()
@@ -742,10 +740,9 @@ fn job_header(
                 .items_center()
                 .gap_2()
                 .child(job_title(id, state, live_time_left, cx))
-                .child(tube)
                 .child(controls.flex_grow_1().justify_end()),
         )
-        .child(observed_at)
+        .child(metadata)
 }
 
 fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div {
@@ -779,33 +776,46 @@ fn job_title(id: u64, state: &str, live_time_left: Option<u64>, cx: &App) -> Div
         )
 }
 
-fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> (Div, Stateful<Div>) {
+fn job_metadata(tube: &str, time: SystemTime, label: &str, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
     let (hour, minute, second) = crate::utc_clock(time);
     let full_time = format!("{label} at {hour:02}:{minute:02}:{second:02} UTC");
-    let tube = div()
+    div()
         .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .max_w_full()
-        .text_sm()
+        .flex_wrap()
+        .items_baseline()
+        .justify_between()
+        .gap_x_3()
+        .gap_y_1()
         .child(
             div()
-                .id("job-tube-icon")
-                .flex_shrink_0()
-                .role(Role::Image)
-                .aria_label("Tube")
-                .tooltip(|window, cx| Tooltip::new("Tube").build(window, cx))
-                .child(crate::tube_icon(cx)),
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .max_w_full()
+                .text_sm()
+                .child(
+                    div()
+                        .id("job-tube-icon")
+                        .flex_shrink_0()
+                        .role(Role::Image)
+                        .aria_label("Tube")
+                        .tooltip(|window, cx| Tooltip::new("Tube").build(window, cx))
+                        .child(crate::tube_icon(cx)),
+                )
+                .child(div().min_w_0().child(tube.to_owned())),
         )
-        .child(div().min_w_0().child(tube.to_owned()));
-    let observed_at = div()
-        .id("job-observed-at")
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(format!("{label} {hour:02}:{minute:02} UTC"))
-        .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx));
-    (tube, observed_at)
+        .child(
+            div()
+                .id("job-observed-at")
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("{label} {hour:02}:{minute:02} UTC"))
+                .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx)),
+        )
 }
 
 fn job_metrics_with_reservation(
