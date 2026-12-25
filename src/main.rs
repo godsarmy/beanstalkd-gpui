@@ -2101,6 +2101,23 @@ mod tests {
     }
 
     #[test]
+    fn local_timestamps_distinguish_the_repeated_hour_after_dst() {
+        use super::{TimestampPrecision, format_timestamp};
+
+        let zone = jiff::tz::TimeZone::get("America/Toronto").unwrap();
+        for (utc, expected) in [
+            ("2026-11-01T05:30:00Z", "01:30:00 -04:00"),
+            ("2026-11-01T06:30:00Z", "01:30:00 -05:00"),
+        ] {
+            let time = utc.parse::<jiff::Timestamp>().unwrap().into();
+            assert_eq!(
+                format_timestamp(time, Some(&zone), TimestampPrecision::Seconds),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_layout_boundaries() {
         assert_eq!(panel_layout(px(799.)), PanelLayout::Compact);
         assert_eq!(panel_layout(px(800.)), PanelLayout::Stacked);

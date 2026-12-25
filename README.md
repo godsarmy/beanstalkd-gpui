@@ -23,7 +23,9 @@ Choose an archive from the [GitHub releases](https://github.com/godsarmy/beansta
 
 - **Reserve next** in the expanded tube’s **Actions** section holds the next ready job and opens its card in Jobs. If the card is already in the list, the app scrolls to it. The live countdown appears beside the **Reserved** badge. Use **Release**, **Delay job…**, **Bury job**, or **Delete job** in the card’s bottom action row. **Delay job…** releases the reservation immediately and keeps the job delayed for the specified time.
 - **Pause** prompts for a duration and blocks new reservations on that tube. You can still Peek during the pause. **Resume tube** ends the pause early. **Kick Jobs** moves up to the specified number of buried jobs to Ready, or delayed jobs if none are buried. The expanded tube’s **Stats** section shows its worker and job counts.
-- **Send job** opens the composer with the selected tube or `default`. The form includes priority, delay, and time to run.
+- **Send job** opens the composer with the selected tube or `default`. The editable Tube field suggests recent destinations for that server. The form includes priority, delay, and time to run.
+
+Server tabs use a green checkmark for connected servers and a red icon for offline servers. The connection error heading is also red. Blue **Reserved** text identifies the reservation in Jobs and on its server tab. The state labels and icons are available in both Light and Dark appearance.
 
 The bottom status strip shows the latest action result for the current server tab. Select **Activity** to open the scrollable history and see the activity count. The history shows the latest 100 results per tab, newest first. Timestamps default to UTC. Choose **Settings → Timestamp format → Local time** to display activity, dashboard updates, and job inspection times in your system timezone with its UTC offset. Routine auto-refresh successes are omitted.
 
@@ -41,9 +43,11 @@ To try the app locally, start Beanstalkd in a separate terminal with `beanstalkd
 ```sh
 cargo test --locked
 cargo test --locked -- --ignored
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The ignored integration test starts its own Beanstalkd process and requires `beanstalkd` on PATH. The macOS desktop regression runs with `python3 tests/desktop_reservation.py` and needs a foreground desktop session, Xcode command-line tools, Screen Recording, and Accessibility. To build the app bundle, run `./scripts/package-macos.sh`.
+The ignored integration test starts its own Beanstalkd process and requires `beanstalkd` on PATH. The macOS desktop regression runs with `python3 tests/desktop_reservation.py` and needs a foreground desktop session, Xcode command-line tools, Screen Recording, and Accessibility. It covers reservation lifecycle, scrolling, recovery, the composer, and UTC and local timestamps on the dashboard, in Jobs, and in Activity. To build the app bundle, run `./scripts/package-macos.sh`.
 
 ## Project
 

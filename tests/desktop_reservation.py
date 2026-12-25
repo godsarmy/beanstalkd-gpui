@@ -80,7 +80,6 @@ def desktop(helper, app_pid):
             return False
         lines = (
             result.stdout.lower()
-            .replace("server detsils", "server details")
             .replace("tirne to run", "time to run")
             .replace("connection narne", "connection name")
             .replace("ilter by name", "filter by name")
@@ -106,6 +105,36 @@ def desktop(helper, app_pid):
             ) from error
 
     return ui, visible, click
+
+
+def exercise_timestamp_format(helper, app_pid, suffix):
+    ui, visible, click = desktop(helper, app_pid)
+    eventually(lambda: ui("activate").returncode == 0, "Could not activate the test window")
+    ui("bounds", "1000", "780").check_returncode()
+
+    def shows_timestamp(prefix, clock):
+        pattern = rf"{prefix}{clock}\s*{re.escape(suffix)}"
+        text = ui("text").stdout.replace("−", "-")
+        return re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+
+    seconds = r"\d{2}:\d{2}:\d{2}"
+    eventually(
+        lambda: shows_timestamp(r"Updated\s+", seconds),
+        "Dashboard timestamp has the wrong format",
+    )
+    click("alpha")
+    click("Peek Ready")
+    eventually(
+        lambda: shows_timestamp(r"Peeked\s+", r"\d{2}:\d{2}"),
+        "Job timestamp has the wrong format",
+    )
+    click("Refresh")
+    eventually(lambda: visible("Refreshed server stats"), "Manual refresh did not finish")
+    click("Activity")
+    eventually(
+        lambda: shows_timestamp(r"^\s*", seconds) and visible("Refreshed server stats"),
+        "Activity history timestamp has the wrong format",
+    )
 
 
 def exercise(helper, app_pid, port, *, expiry=False):
@@ -370,7 +399,7 @@ def exercise_scrolling(helper, app_pid, primary_port, secondary_port):
     ui("key", "escape").check_returncode()
     eventually(lambda: not visible("Cancel"), "Lookup deletion confirmation did not close")
     assert state(primary_port, 1) == "ready"
-    click("Dismiss", "inspector", "click-last")
+    click("×", "inspector", "click-last")
     eventually(lambda: not visible("Primary payload"), "Dismissed lookup card stayed visible")
     assert state(primary_port, 1) == "ready"
 
@@ -501,6 +530,16 @@ def main():
                 with process(application, f"127.0.0.1:{port}", env=environment) as app:
                     exercise(helper, app.pid, port, expiry=expiry)
         print("Desktop reservation flow passed", flush=True)
+
+        port = free_port()
+        with process("beanstalkd", "-l", "127.0.0.1", "-p", str(port)):
+            eventually(lambda: seed(port), "Could not seed the timestamp test server")
+            timestamp_env = dict(environment, TZ="Asia/Kolkata")
+            for mode, suffix in (("utc", "UTC"), ("local", "+05:30")):
+                config_file.write_text(json.dumps({"entries": [], "activity_timezone": mode}))
+                with process(application, f"127.0.0.1:{port}", env=timestamp_env) as app:
+                    exercise_timestamp_format(helper, app.pid, suffix)
+        print("Desktop timestamp formats passed", flush=True)
 
         primary, secondary = free_port(), free_port()
         while primary == secondary:

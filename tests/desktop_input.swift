@@ -152,7 +152,12 @@ func recognize(_ image: CIImage, target: String) throws -> [(text: String, box: 
   try VNImageRequestHandler(ciImage: image).perform([request])
   return (request.results ?? []).compactMap { result in
     guard let candidate = result.topCandidates(1).first else { return nil }
-    let alternatives = target == "Server details" ? [target, "Server detsils"] : [target]
+    let alternatives = target == "×" ? [target, "x"] : [target]
+    if target == "×", !alternatives.contains(where: {
+      $0.caseInsensitiveCompare(candidate.string) == .orderedSame
+    }) {
+      return nil
+    }
     let match = target == "Refresh"
       ? candidate.string.range(of: #"(?<![\w-])Refresh\b"#, options: [.regularExpression, .caseInsensitive])
       : alternatives.compactMap({ candidate.string.range(of: $0, options: [.caseInsensitive]) }).first
