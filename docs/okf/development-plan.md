@@ -11,7 +11,15 @@ tags:
 
 # beanstalkd-gpui Development Plan
 
-Beanstalkd GPUI is a native macOS, Windows, and Linux client that connects directly to Beanstalkd. It supports monitoring, job inspection, and queue administration. The next priority is to help users find a backlog and inspect a job without accidentally changing the queue.
+Beanstalkd GPUI is a native macOS, Windows, and Linux client that connects directly to Beanstalkd. It supports monitoring, job inspection, and queue administration.
+
+## v0.3.0 release baseline
+
+- Tube rows expand inline to show **Actions** and **Stats**. The three Peek actions open a job card in Jobs and leave the queue unchanged.
+- **Reserve next** opens or reveals the reserved job card in Jobs. The header shows **Reserved** and a live countdown. The card’s bottom action row provides **Release**, **Delay job…**, **Bury job**, and **Delete job**. **View reserved job** returns to the card after navigating away. When the reservation expires or its connection closes, the app refreshes the job state and removes the reservation controls.
+- The [README walkthrough](../../README.md#connect-and-inspect) documents the current labels and navigation. The UX review, milestone tracker, and older local regression evidence below record the earlier design and its verification.
+
+Before tagging, check formatting, Clippy, and the Rust tests including the ignored live Beanstalkd integration test. The [native builds workflow](../../.github/workflows/native-builds.yml) runs on `main` and version tags. A version tag publishes a GitHub prerelease when all five native builds succeed.
 
 ## UX review · v0.1.2
 
@@ -64,9 +72,9 @@ Everything above the horizontal rule stays in place. **Jobs (3)** opens the pinn
 - Use the async `mamenoki` TCP client behind an app-level adapter for server stats and tube discovery. Schickling's client is published as `beanstalkd` 0.4.1. It supports blocking TCP and server stats, but its public API lacks `list-tubes`, `stats-tube`, and `peek`. The separate `beanstalkd-rs` 0.3.0 crate imports Unix sockets unconditionally. Validate a byte-oriented client before implementing binary job previews. Keep network operations off the UI thread. [Mamenoki](https://docs.rs/mamenoki/0.1.1/mamenoki/) · [Schickling client source](https://docs.rs/crate/beanstalkd/0.4.1/source/src/beanstalkd.rs) · [beanstalkd-rs source](https://docs.rs/crate/beanstalkd-rs/0.3.0/source/src/lib.rs)
 - Use tube counts and individual job previews. The protocol exposes lookup by ID and peeks for ready, delayed, and buried jobs in the connection's selected tube. [Beanstalkd protocol](https://github.com/beanstalkd/beanstalkd/blob/master/doc/protocol.txt)
 
-## Run the prototype
+## Run locally
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The gear menu offers **Appearance**, **Help**, and **About**. Profiles and appearance are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The **Settings** menu includes the auto-refresh interval, activity timestamps, and appearance. Profiles and appearance are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 
@@ -78,7 +86,7 @@ Use the same SVG as the source for a multi-size `.ico` when adding Windows packa
 
 ## Milestone tracker
 
-Check an item when its acceptance condition passes. Add a PR, CI run, or release link to the item when available.
+These milestones record the implementation at each stage. In particular, the reservation dialog and separate Tube inspector in M5 and M6 preceded the Jobs card workflow described in the [release baseline](#v030-release-baseline). Check an open item when its acceptance condition passes and add supporting evidence when available.
 
 ### M1 · Prove the stack
 
@@ -261,7 +269,7 @@ python3 tests/desktop_reservation.py
 ```
 
 - [x] Add unit tests for layout boundaries (799/800 and 1,079/1,080), name filtering, count sorting with ties and unavailable stats, selection by name, lookup deduplication, and view changes during pending requests. Preserve existing server and byte-level preview tests.
-- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Replace **Consume**, bookmark-hover, and fallback-panel expectations with **Reserve next**, its confirmation dialog, the persistent indicator, and **Manage reservation**. Keep server-side assertions for reserve, defer, unrelated jobs, and expiry. Verify Peek leaves a ready job available.
+- [x] Update [tests/desktop_reservation.py](../../tests/desktop_reservation.py) and [tests/desktop_input.swift](../../tests/desktop_input.swift). Verify **Reserve next** reveals the job card, **View reserved job** returns to it after filtering, and the card updates after release, delay, or expiry. Check the server state and verify Peek leaves a ready job available. Cover canceling deletion from the reserved job card.
 - [x] Add a desktop scrolling scenario. Extend the helper to set window bounds, scroll over a named panel, and check visible text in each panel separately. Seed 50 distinct tubes with known count differences and at least ten known job IDs. Include long names, JSON, large text, and binary payloads. Use two server tabs with overlapping IDs and distinct payloads to catch cross-tab leaks.
 
 #### Acceptance matrix
@@ -280,7 +288,7 @@ python3 tests/desktop_reservation.py
 - [x] Update the [README walkthrough](../../README.md#connect-and-inspect) to match the shipped labels and navigation. Report changed files, test commands and outcomes, manual observations, and remaining gaps. Mark milestones complete only after their acceptance checks pass.
 
 
-#### Local regression evidence
+#### Historical local regression evidence
 
 The baseline desktop reservation test passed before UI edits. The Rust unit and isolated live integration tests passed after M5, M6, and M7. The final run on macOS Apple Silicon with Beanstalkd 1.13 passed `cargo fmt --all -- --check`, `cargo build --locked`, `cargo test --locked` (19 tests), `cargo test --locked -- --ignored` (1 live integration test), and `python3 tests/desktop_reservation.py`.
 

@@ -7,4 +7,5 @@ license: Apache-2.0
 
 # beanstalkd-gpui
 
+- [Current usage and build instructions](../../README.md)
 - [Development plan and milestone tracker](development-plan.md)
