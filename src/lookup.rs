@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, sync::Arc, time::SystemTime};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use gpui_kit::{
     base::{Disableable, ElementExt, StyledExt},
@@ -587,6 +591,8 @@ impl JobLookup {
             )
             .child(job_metrics_with_reservation(
                 stats,
+                card.inspected,
+                local_zone,
                 card.verified && !owned,
                 false,
                 cx,
@@ -841,6 +847,8 @@ fn job_metadata(
 
 fn job_metrics_with_reservation(
     stats: &mamenoki::JobStatistics,
+    inspected: SystemTime,
+    local_zone: Option<&jiff::tz::TimeZone>,
     show_time_left: bool,
     short: bool,
     cx: &App,
@@ -854,34 +862,48 @@ fn job_metrics_with_reservation(
     } else {
         None
     };
+    let age = job_metric_tile("Age", format!("{} s", stats.age), short, cx)
+        .id("job-age")
+        .when_some(
+            inspected
+                .checked_sub(Duration::from_secs(u64::from(stats.age)))
+                .and_then(|time| jiff::Timestamp::try_from(time).ok()),
+            |tile, created| {
+                let local_zone = local_zone.cloned();
+                tile.tooltip(move |window, cx| {
+                    let format = if local_zone.is_some() {
+                        "%Y-%m-%d %H:%M:%S %:z"
+                    } else {
+                        "%Y-%m-%d %H:%M:%S UTC"
+                    };
+                    let time =
+                        created.to_zoned(local_zone.clone().unwrap_or(jiff::tz::TimeZone::UTC));
+                    Tooltip::new(format!("Approx. created {}", time.strftime(format)))
+                        .build(window, cx)
+                })
+            },
+        );
     job_metric_tiles(
         [
-            Some(("Priority", stats.priority.to_string())),
-            Some(("Age", format!("{} s", stats.age))),
-            time_left,
+            job_metric_tile("Priority", stats.priority.to_string(), short, cx).into_any_element(),
+            age.into_any_element(),
         ]
         .into_iter()
-        .flatten(),
-        short,
-        cx,
+        .chain(
+            time_left
+                .map(|(label, value)| job_metric_tile(label, value, short, cx).into_any_element()),
+        ),
     )
 }
 
-fn job_metric_tiles(
-    metrics: impl IntoIterator<Item = (&'static str, String)>,
-    short: bool,
-    cx: &App,
-) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .gap_1()
-        .children(metrics.into_iter().map(|(label, value)| {
-            crate::stat_tile(label, value, short, cx)
-                .flex_basis(rems(8.))
-                .flex_grow_1()
-        }))
+fn job_metric_tile(label: &'static str, value: String, short: bool, cx: &App) -> Div {
+    crate::stat_tile(label, value, short, cx)
+        .flex_basis(rems(8.))
+        .flex_grow_1()
+}
+
+fn job_metric_tiles(tiles: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    div().w_full().flex().flex_wrap().gap_1().children(tiles)
 }
 
 fn job_details(
@@ -910,9 +932,9 @@ fn job_details(
                     ("Timeouts", stats.timeouts.to_string()),
                     ("Buries", stats.buries.to_string()),
                     ("Kicks", stats.kicks.to_string()),
-                ],
-                short,
-                cx,
+                ]
+                .into_iter()
+                .map(|(label, value)| job_metric_tile(label, value, short, cx)),
             ))
         })
 }
