@@ -22,6 +22,7 @@ use gpui_kit::{
         scroll::ScrollableElement,
         select::{Select, SelectEvent, SelectItem, SelectState},
         switch::Switch,
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
     *,
@@ -88,7 +89,7 @@ fn stat_tile(label: &'static str, value: String, short: bool, cx: &App) -> Div {
         )
 }
 
-assets::icon_assets!(TubeAssets, [Layers]);
+assets::icon_assets!(ExtraIcons, [Clock, Layers]);
 
 struct AppAssets;
 
@@ -99,7 +100,7 @@ impl AssetSource for AppAssets {
                 "../assets/app-icon.svg"
             ))));
         }
-        match TubeAssets.load(path)? {
+        match ExtraIcons.load(path)? {
             Some(asset) => Ok(Some(asset)),
             None => assets::Assets.load(path),
         }
@@ -107,7 +108,7 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = assets::Assets.list(path)?;
-        paths.extend(TubeAssets.list(path)?);
+        paths.extend(ExtraIcons.list(path)?);
         Ok(paths)
     }
 }
@@ -1460,12 +1461,6 @@ impl Dashboard {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TimestampPrecision {
-    Minutes,
-    Seconds,
-}
-
 fn reserved_status_color(cx: &App) -> Hsla {
     let theme = cx.theme();
     if theme.is_dark() {
@@ -1475,21 +1470,42 @@ fn reserved_status_color(cx: &App) -> Hsla {
     }
 }
 
-fn format_timestamp(
-    time: SystemTime,
-    local_zone: Option<&jiff::tz::TimeZone>,
-    precision: TimestampPrecision,
-) -> String {
-    use TimestampPrecision::{Minutes, Seconds};
-
+fn format_timestamp(time: SystemTime, local_zone: Option<&jiff::tz::TimeZone>) -> String {
     let timestamp = jiff::Timestamp::try_from(time).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    let (zone, format) = match (local_zone, precision) {
-        (Some(zone), Minutes) => (zone.clone(), "%H:%M %:z"),
-        (Some(zone), Seconds) => (zone.clone(), "%H:%M:%S %:z"),
-        (None, Minutes) => (jiff::tz::TimeZone::UTC, "%H:%M UTC"),
-        (None, Seconds) => (jiff::tz::TimeZone::UTC, "%H:%M:%S UTC"),
+    let (zone, format) = match local_zone {
+        Some(zone) => (zone.clone(), "%H:%M:%S %:z"),
+        None => (jiff::tz::TimeZone::UTC, "%H:%M:%S UTC"),
     };
     timestamp.to_zoned(zone).strftime(format).to_string()
+}
+
+fn timestamp_indicator(
+    id: &'static str,
+    time: SystemTime,
+    label: &str,
+    local_zone: Option<&jiff::tz::TimeZone>,
+    cx: &App,
+) -> Stateful<Div> {
+    let timestamp = format_timestamp(time, local_zone);
+    let description = format!("{label} at {timestamp}");
+    let muted = cx.theme().muted_foreground;
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(muted)
+        .aria_label(description.clone())
+        .child(
+            Icon::from(assets::IconName::Clock)
+                .small()
+                .text_color(muted),
+        )
+        .child(timestamp)
+        .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
 }
 
 impl Render for Dashboard {
@@ -1791,13 +1807,20 @@ impl Dashboard {
         let muted = theme.muted_foreground;
         let offline = self.refresh_error.is_some();
         let updated = self.last_update.map(|time| {
-            let label = if offline {
-                "Stale · Updated"
-            } else {
-                "Updated"
-            };
-            let timestamp = format_timestamp(time, local_zone, TimestampPrecision::Seconds);
-            format!("{label} {timestamp}")
+            div()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .when(offline, |status| status.child("Stale"))
+                .child(timestamp_indicator(
+                    "server-updated",
+                    time,
+                    "Updated",
+                    local_zone,
+                    cx,
+                ))
         });
         let actions = self.send_button(cx).flex_shrink_0();
         let (top_actions, lower_actions) = if narrow {
@@ -1848,11 +1871,12 @@ impl Dashboard {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .text_xs()
                     .text_color(muted)
-                    .children(updated.map(|stamp| div().flex_shrink_0().child(stamp)))
                     .children(self.snapshot.as_ref().map(|snapshot| {
                         let stats = &snapshot.stats;
                         div().min_w_0().truncate().child(format!(
@@ -1867,7 +1891,8 @@ impl Dashboard {
                             stats.uptime
                         ))
                     }))
-                    .children(lower_actions),
+                    .children(lower_actions)
+                    .children(updated),
             )
             .child(
                 div()
@@ -1950,11 +1975,7 @@ impl Dashboard {
                                 .line_height(rems(1.25))
                                 .children(
                                     self.activity.iter().map(|(time, message)| {
-                                        let timestamp = format_timestamp(
-                                            *time,
-                                            local_zone,
-                                            TimestampPrecision::Seconds,
-                                        );
+                                        let timestamp = format_timestamp(*time, local_zone);
                                         div()
                                             .flex()
                                             .gap_2()
@@ -2068,6 +2089,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clock_icon_is_available_to_the_app() {
+        use super::{AppAssets, AssetSource, assets::IconName};
+
+        let path = IconName::Clock.path();
+        assert!(AppAssets.load(path.as_ref()).unwrap().is_some());
+    }
+
     use super::{
         PanelLayout, TubeSnapshot, TubeSort, matching_tubes, panel_layout, vanished_selection,
     };
@@ -2075,9 +2104,7 @@ mod tests {
 
     #[test]
     fn timestamps_use_the_offset_at_the_observed_instant() {
-        use super::{TimestampPrecision, format_timestamp};
-        use TimestampPrecision::{Minutes, Seconds};
-
+        use super::format_timestamp;
         let zone = jiff::tz::TimeZone::get("America/Toronto").unwrap();
         let winter = "2026-01-15T02:03:04Z"
             .parse::<jiff::Timestamp>()
@@ -2088,21 +2115,15 @@ mod tests {
             .unwrap()
             .into();
 
-        assert_eq!(format_timestamp(winter, None, Seconds), "02:03:04 UTC");
-        assert_eq!(format_timestamp(summer, None, Minutes), "02:03 UTC");
-        assert_eq!(
-            format_timestamp(winter, Some(&zone), Seconds),
-            "21:03:04 -05:00"
-        );
-        assert_eq!(
-            format_timestamp(summer, Some(&zone), Minutes),
-            "22:03 -04:00"
-        );
+        assert_eq!(format_timestamp(winter, None), "02:03:04 UTC");
+        assert_eq!(format_timestamp(summer, None), "02:03:04 UTC");
+        assert_eq!(format_timestamp(winter, Some(&zone)), "21:03:04 -05:00");
+        assert_eq!(format_timestamp(summer, Some(&zone)), "22:03:04 -04:00");
     }
 
     #[test]
     fn local_timestamps_distinguish_the_repeated_hour_after_dst() {
-        use super::{TimestampPrecision, format_timestamp};
+        use super::format_timestamp;
 
         let zone = jiff::tz::TimeZone::get("America/Toronto").unwrap();
         for (utc, expected) in [
@@ -2110,10 +2131,7 @@ mod tests {
             ("2026-11-01T06:30:00Z", "01:30:00 -05:00"),
         ] {
             let time = utc.parse::<jiff::Timestamp>().unwrap().into();
-            assert_eq!(
-                format_timestamp(time, Some(&zone), TimestampPrecision::Seconds),
-                expected
-            );
+            assert_eq!(format_timestamp(time, Some(&zone)), expected);
         }
     }
 

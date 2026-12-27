@@ -801,12 +801,6 @@ fn job_metadata(
     local_zone: Option<&jiff::tz::TimeZone>,
     cx: &App,
 ) -> Div {
-    use crate::{TimestampPrecision, format_timestamp};
-
-    let muted = cx.theme().muted_foreground;
-    let short_time = format_timestamp(time, local_zone, TimestampPrecision::Minutes);
-    let full_time = format_timestamp(time, local_zone, TimestampPrecision::Seconds);
-    let tooltip = format!("{label} at {full_time}");
     div()
         .flex()
         .flex_wrap()
@@ -833,16 +827,7 @@ fn job_metadata(
                 )
                 .child(div().min_w_0().child(tube.to_owned())),
         )
-        .child(
-            div()
-                .id("job-observed-at")
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("{label} {short_time}"))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
-        )
+        .child(crate::timestamp_indicator("job-observed-at", time, label, local_zone, cx).ml_auto())
 }
 
 fn job_metrics_with_reservation(
