@@ -1075,8 +1075,6 @@ impl Dashboard {
                             .px_1()
                             .py_1()
                             .text_sm()
-                            .border_b_1()
-                            .border_color(border)
                             .when(selected, |row| row.bg(accent))
                             .when(focused, |row| {
                                 row.child(
@@ -1140,6 +1138,8 @@ impl Dashboard {
                             .flex()
                             .flex_col()
                             .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(border)
                             .child(row)
                             .when(expanded, |item| {
                                 item.child(self.expanded_tube(tube, short, cx))
@@ -1155,8 +1155,6 @@ impl Dashboard {
             .flex()
             .flex_col()
             .pb_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(self.tube_actions(tube, short, cx))
             .child(self.tube_stats(tube, short, cx))
     }
@@ -1271,11 +1269,7 @@ impl Dashboard {
     }
 
     fn tube_stats(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
-        let section = tube_section("Stats", short)
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
+        let section = tube_section("Stats", short).px_3().py_2();
         let stats = match &tube.stats {
             Ok(stats) => stats,
             Err(error) => {
