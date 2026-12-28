@@ -326,6 +326,11 @@ struct Dashboard {
     dashboard_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     send_focus: FocusHandle,
+    rename_server_focus: FocusHandle,
+    server_details_open: bool,
+    server_details_focus: FocusHandle,
+    server_summary_scroll: ScrollHandle,
+    server_summary_focus: FocusHandle,
     focused_tube: Option<String>,
     tube_expanded: bool,
     compact_inspector: bool,
@@ -459,6 +464,11 @@ impl Dashboard {
             dashboard_focus: cx.focus_handle(),
             previous_focus: None,
             send_focus: cx.focus_handle(),
+            rename_server_focus: cx.focus_handle(),
+            server_details_open: false,
+            server_details_focus: cx.focus_handle(),
+            server_summary_scroll: ScrollHandle::new(),
+            server_summary_focus: cx.focus_handle(),
             focused_tube: None,
             tube_expanded: false,
             compact_inspector: false,
@@ -1551,7 +1561,7 @@ impl Render for Dashboard {
                     }
                 }),
             )
-            .child(self.server_header(short, viewport.width < px(640.), local_zone, cx));
+            .child(self.server_header(viewport.height, short, local_zone, cx));
         let offline_reservation =
             self.refresh_error.is_some() && self.worker.read(cx).reserved_job_id().is_some();
         if let Some(error) = &self.refresh_error
@@ -1696,6 +1706,40 @@ impl Render for Dashboard {
 }
 
 impl Dashboard {
+    fn server_details(&self, short: bool, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let details = self.snapshot.as_ref().map(|snapshot| {
+            let stats = &snapshot.stats;
+            let items = [
+                ("Connections", stats.current_connections.to_string()),
+                ("Producers", stats.producers.to_string()),
+                ("Workers", stats.workers.to_string()),
+                ("Waiting workers", stats.waiting.to_string()),
+                ("Tubes", stats.tubes.to_string()),
+                ("Total jobs", stats.total_jobs.to_string()),
+                ("Job timeouts", stats.job_timeouts.to_string()),
+                ("Job size limit (B)", stats.max_job_size.to_string()),
+            ];
+            div()
+                .grid()
+                .grid_cols(4)
+                .gap_1()
+                .children(items.map(|(label, value)| stat_tile(label, value, short, cx)))
+        });
+        div()
+            .flex_shrink_0()
+            .pt_1()
+            .when(details.is_none(), |content| {
+                content.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("No server statistics available."),
+                )
+            })
+            .children(details)
+    }
+
     fn send_button(&self, cx: &mut Context<Self>) -> Button {
         button("open-composer")
             .label("Send job")
@@ -1796,21 +1840,12 @@ impl Dashboard {
 
     fn server_header(
         &self,
+        height: Pixels,
         short: bool,
-        narrow: bool,
         local_zone: Option<&jiff::tz::TimeZone>,
         cx: &mut Context<Self>,
     ) -> Div {
         let border = cx.theme().border;
-        let totals = self.snapshot.as_ref().map(|snapshot| {
-            let stats = &snapshot.stats;
-            [
-                stats.jobs_ready,
-                stats.jobs_reserved,
-                stats.jobs_delayed,
-                stats.jobs_buried,
-            ]
-        });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let offline = self.refresh_error.is_some();
@@ -1830,12 +1865,6 @@ impl Dashboard {
                     cx,
                 ))
         });
-        let actions = self.send_button(cx).flex_shrink_0();
-        let (top_actions, lower_actions) = if narrow {
-            (None, Some(actions.ml_auto()))
-        } else {
-            (Some(actions), None)
-        };
         div()
             .flex()
             .flex_col()
@@ -1869,8 +1898,7 @@ impl Dashboard {
                             .on_click(cx.listener(|dashboard, _, _, cx| {
                                 dashboard.refresh(RefreshKind::Manual, cx);
                             })),
-                    )
-                    .children(top_actions),
+                    ),
             )
             .child(
                 div()
@@ -1895,14 +1923,55 @@ impl Dashboard {
                             stats.uptime
                         ))
                     }))
-                    .children(lower_actions)
                     .children(updated),
             )
+            .child(self.server_summary(height, short, cx))
+    }
+
+    fn server_summary(
+        &self,
+        height: Pixels,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let totals = self.snapshot.as_ref().map(|snapshot| {
+            let stats = &snapshot.stats;
+            [
+                stats.jobs_ready,
+                stats.jobs_reserved,
+                stats.jobs_delayed,
+                stats.jobs_buried,
+            ]
+        });
+        let rem = cx.theme().font_size;
+        // Reserve room for the tube and job panes when the details are expanded.
+        let max_height = (height - rems(16.).to_pixels(rem)).max(rems(4.).to_pixels(rem));
+        let action_size = if short {
+            gpui_kit::component::Size::XSmall
+        } else {
+            gpui_kit::component::Size::Small
+        };
+        div()
+            .relative()
+            .vertical_scrollbar(&self.server_summary_scroll)
             .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .children(COUNT_LABELS.into_iter().enumerate().map(|(index, label)| {
+                scroll_body(
+                    "server-summary",
+                    &self.server_summary_scroll,
+                    &self.server_summary_focus,
+                    cx,
+                )
+                .h_auto()
+                .aria_label("Server summary")
+                .tab_stop(self.server_details_open && short)
+                .when(self.server_details_open, |summary| {
+                    summary.max_h(max_height)
+                })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().flex().flex_shrink_0().gap_1().children(
+                    COUNT_LABELS.into_iter().enumerate().map(|(index, label)| {
                         stat_tile(
                             label,
                             totals.map_or_else(|| "—".into(), |counts| counts[index].to_string()),
@@ -1910,7 +1979,66 @@ impl Dashboard {
                             cx,
                         )
                         .flex_1()
-                    })),
+                    }),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            button("open-server-details")
+                                .label(if self.server_details_open {
+                                    "Hide details"
+                                } else {
+                                    "Show details"
+                                })
+                                .with_size(action_size)
+                                .ghost()
+                                .aria_expanded(self.server_details_open)
+                                .track_focus(&self.server_details_focus)
+                                .on_click(cx.listener(|dashboard, _, window, cx| {
+                                    dashboard.server_details_focus.focus(window, cx);
+                                    dashboard.server_details_open = !dashboard.server_details_open;
+                                    if dashboard.server_details_open {
+                                        dashboard.server_summary_scroll.scroll_to_top_of_item(1);
+                                    } else {
+                                        dashboard
+                                            .server_summary_scroll
+                                            .set_offset(point(px(0.), px(0.)));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(self.send_button(cx).with_size(action_size))
+                                .child(
+                                    button("rename-server")
+                                        .label("Rename server")
+                                        .with_size(action_size)
+                                        .track_focus(&self.rename_server_focus)
+                                        .on_click(cx.listener(|dashboard, _, window, cx| {
+                                            let id = cx.entity_id();
+                                            dashboard.rename_server_focus.focus(window, cx);
+                                            let _ = dashboard.connections.update(
+                                                cx,
+                                                |connections, cx| {
+                                                    connections.edit_server_name(id, window, cx);
+                                                },
+                                            );
+                                        })),
+                                ),
+                        ),
+                )
+                .when(self.server_details_open, |summary| {
+                    summary.child(self.server_details(short, cx))
+                }),
             )
     }
 

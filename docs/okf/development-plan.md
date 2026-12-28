@@ -76,7 +76,7 @@ Everything above the horizontal rule stays in place. **Jobs (3)** opens the pinn
 
 ## Run locally
 
-Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Each tab’s **⋯** menu offers **Rename…** and **Reconnect**. The **Settings** menu includes the auto-refresh interval, timestamp format, and appearance. Profiles, appearance, timestamp format, and refresh interval are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
+Start Beanstalkd in one terminal with `beanstalkd -l 127.0.0.1 -p 11300`. In another, run `cargo run --locked`. Choose **New connection** on the welcome screen. Use **+** to add another server, open a recent profile, or browse **All connections**. Use **Rename server** below the server metrics to change the tab name. Select **Retry** in the server view to reconnect after a failed refresh. The **Settings** menu includes the auto-refresh interval, timestamp format, and appearance. Profiles, appearance, timestamp format, and refresh interval are stored in `beanstalkd-gpui/connections.json` under the OS user configuration directory. The last selected saved server opens at startup. Use `cargo run --locked -- HOST:PORT` to open a temporary endpoint.
 
 Run `cargo test --locked` for unit and connection error tests and `cargo test --locked -- --ignored` for the live test, which starts its own temporary Beanstalkd process from PATH.
 

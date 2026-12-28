@@ -334,6 +334,15 @@ impl Connections {
         cx.notify();
     }
 
+    pub(super) fn edit_server_name(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(Editor::Rename(id), window, cx);
+    }
+
     fn edit(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = editor;
         self.error = None;
@@ -359,7 +368,7 @@ impl Connections {
         let title = if matches!(editor, Editor::Add) {
             "New connection"
         } else {
-            "Rename connection"
+            "Rename server"
         };
         self.editor_dialog = Some(window.open_dialog(cx, move |dialog, window, cx| {
             let form = owner.upgrade().map(|owner| {
@@ -837,49 +846,6 @@ impl Render for Connections {
                                             .text_color(crate::reserved_status_color(cx))
                                             .child(format!("Reserved #{id}"))
                                     }))
-                                    .child(
-                                        button(("tab-actions", id))
-                                            .ghost()
-                                            .label("⋯")
-                                            .accessibility_label(format!(
-                                                "Actions for {}",
-                                                tab.name
-                                            ))
-                                            .dropdown_menu_with_anchor(Anchor::TopRight, {
-                                                let owner = cx.weak_entity();
-                                                let dashboard = tab.dashboard.downgrade();
-                                                move |menu, _, _| {
-                                                    let owner = owner.clone();
-                                                    let dashboard = dashboard.clone();
-                                                    menu.item(
-                                                        PopupMenuItem::new("Rename…").on_click(
-                                                            move |_, window, cx| {
-                                                                let _ = owner.update(
-                                                                    cx,
-                                                                    |connections, cx| {
-                                                                        connections.edit(
-                                                                            Editor::Rename(id),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                            },
-                                                        ),
-                                                    )
-                                                    .item(PopupMenuItem::new("Reconnect").on_click(
-                                                        move |_, _, cx| {
-                                                            let _ = dashboard.update(
-                                                                cx,
-                                                                |dashboard, cx| {
-                                                                    dashboard.request_refresh(cx)
-                                                                },
-                                                            );
-                                                        },
-                                                    ))
-                                                }
-                                            }),
-                                    )
                                     .child(
                                         button(("close-tab", id))
                                             .ghost()
