@@ -1,5 +1,5 @@
 use gpui_kit::{
-    base::StyledExt,
+    base::{ElementExt, SelectableText, StyledExt, TextSelection, input::Copy},
     component::{
         ActiveTheme, Sizable, button::ButtonVariants, clipboard::Clipboard,
         scroll::ScrollableElement,
@@ -171,16 +171,24 @@ impl Viewer {
             }
         };
         let theme = cx.theme();
-        let content = if text.is_empty() {
+        let has_text = !text.is_empty();
+        let content = if has_text {
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .cursor_text()
+                .child(SelectableText::new(
+                    ("payload-text", usize::from(raw)),
+                    text,
+                ))
+                .contain_text_selection("payload-selection")
+                .into_any_element()
+        } else {
             div()
                 .font_family(theme.font_family.clone())
                 .italic()
                 .text_color(theme.muted_foreground)
                 .child("Empty payload")
-        } else {
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .child(text)
+                .into_any_element()
         };
 
         div()
@@ -212,6 +220,16 @@ impl Viewer {
                             .p_2()
                             .text_sm()
                             .pr_4()
+                            .when(has_text, |body| {
+                                body.focusable().on_action(|_: &Copy, window, cx| {
+                                    let text = TextSelection::selected_text(window, cx);
+                                    if text.is_empty() {
+                                        cx.propagate();
+                                    } else {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                })
+                            })
                             .child(content),
                     ),
             )
