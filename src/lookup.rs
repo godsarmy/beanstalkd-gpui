@@ -601,12 +601,14 @@ impl JobLookup {
                 stats,
                 card.details_open,
                 false,
-                button(("lookup-details", id)).on_click(cx.listener(move |lookup, _, _, cx| {
-                    if let Some(card) = lookup.card_mut(id) {
-                        card.details_open = !card.details_open;
-                        cx.notify();
-                    }
-                })),
+                crate::details_toggle(button(("lookup-details", id)), card.details_open).on_click(
+                    cx.listener(move |lookup, _, _, cx| {
+                        if let Some(card) = lookup.card_mut(id) {
+                            card.details_open = !card.details_open;
+                            cx.notify();
+                        }
+                    }),
+                ),
                 cx,
             ))
             .when(queued || owned, |view| {
@@ -903,11 +905,7 @@ fn job_details(
         .flex_col()
         .items_start()
         .gap_2()
-        .child(
-            toggle
-                .ghost()
-                .label(if open { "Hide details" } else { "Show details" }),
-        )
+        .child(toggle)
         .when(open, |view| {
             view.child(job_metric_tiles(
                 [

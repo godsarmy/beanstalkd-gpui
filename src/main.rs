@@ -35,6 +35,27 @@ fn button(id: impl Into<ElementId>) -> Button {
     Button::new(id).active(|style| style.opacity(0.60))
 }
 
+fn details_toggle(toggle: Button, expanded: bool) -> Button {
+    let size = gpui_kit::component::Size::Medium;
+    toggle
+        .ghost()
+        .with_size(size)
+        .label(if expanded {
+            "Hide details"
+        } else {
+            "Show details"
+        })
+        .aria_expanded(expanded)
+        .child(
+            Icon::from(if expanded {
+                assets::IconName::ChevronUp
+            } else {
+                assets::IconName::ChevronDown
+            })
+            .with_size(size),
+        )
+}
+
 fn pane_heading(title: &'static str, count: Option<String>, cx: &App) -> Div {
     div()
         .flex()
@@ -1946,11 +1967,6 @@ impl Dashboard {
         let rem = cx.theme().font_size;
         // Reserve room for the tube and job panes when the details are expanded.
         let max_height = (height - rems(16.).to_pixels(rem)).max(rems(4.).to_pixels(rem));
-        let action_size = if short {
-            gpui_kit::component::Size::XSmall
-        } else {
-            gpui_kit::component::Size::Small
-        };
         div()
             .relative()
             .vertical_scrollbar(&self.server_summary_scroll)
@@ -1964,6 +1980,7 @@ impl Dashboard {
                 .h_auto()
                 .aria_label("Server summary")
                 .tab_stop(self.server_details_open && short)
+                .when(short, |summary| summary.line_height(rems(1.)))
                 .when(self.server_details_open, |summary| {
                     summary.max_h(max_height)
                 })
@@ -1989,15 +2006,7 @@ impl Dashboard {
                         .justify_between()
                         .gap_2()
                         .child(
-                            button("open-server-details")
-                                .label(if self.server_details_open {
-                                    "Hide details"
-                                } else {
-                                    "Show details"
-                                })
-                                .with_size(action_size)
-                                .ghost()
-                                .aria_expanded(self.server_details_open)
+                            details_toggle(button("open-server-details"), self.server_details_open)
                                 .track_focus(&self.server_details_focus)
                                 .on_click(cx.listener(|dashboard, _, window, cx| {
                                     dashboard.server_details_focus.focus(window, cx);
@@ -2017,11 +2026,10 @@ impl Dashboard {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(self.send_button(cx).with_size(action_size))
+                                .child(self.send_button(cx))
                                 .child(
                                     button("rename-server")
                                         .label("Rename server")
-                                        .with_size(action_size)
                                         .track_focus(&self.rename_server_focus)
                                         .on_click(cx.listener(|dashboard, _, window, cx| {
                                             let id = cx.entity_id();
@@ -2159,11 +2167,14 @@ impl Dashboard {
                             .ghost()
                             .flex_shrink_0()
                             .label("Activity")
-                            .icon(if self.activity_open {
-                                assets::IconName::ChevronDown
-                            } else {
-                                assets::IconName::ChevronUp
-                            })
+                            .child(
+                                Icon::from(if self.activity_open {
+                                    assets::IconName::ChevronDown
+                                } else {
+                                    assets::IconName::ChevronUp
+                                })
+                                .with_size(gpui_kit::component::Size::Medium),
+                            )
                             .accessibility_label(if self.activity_open {
                                 "Hide activity"
                             } else {
