@@ -285,6 +285,12 @@ enum ConnectionStatus {
     Offline,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshKind {
+    Background,
+    Manual,
+}
+
 struct ActivityResult(String);
 
 #[derive(Clone, Copy)]
@@ -306,7 +312,7 @@ struct Dashboard {
     activity_scroll: ScrollHandle,
     activity_focus: FocusHandle,
     activity_button_focus: FocusHandle,
-    refreshing: bool,
+    refresh_in_progress: Option<RefreshKind>,
     refresh_pending: bool,
     poll_task: Option<Task<()>>,
     refresh_seconds: u32,
@@ -439,7 +445,7 @@ impl Dashboard {
             activity_scroll: ScrollHandle::new(),
             activity_focus: cx.focus_handle(),
             activity_button_focus: cx.focus_handle(),
-            refreshing: false,
+            refresh_in_progress: None,
             refresh_pending: false,
             poll_task: None,
             refresh_seconds,
@@ -471,7 +477,7 @@ impl Dashboard {
             _sort_subscription: sort_subscription,
             _jobs_subscriptions: jobs_subscriptions,
         };
-        dashboard.refresh(false, cx);
+        dashboard.refresh(RefreshKind::Background, cx);
         dashboard
     }
 
@@ -507,7 +513,9 @@ impl Dashboard {
                 loop {
                     cx.background_executor().timer(interval).await;
                     if dashboard
-                        .update(cx, |dashboard, cx| dashboard.refresh(false, cx))
+                        .update(cx, |dashboard, cx| {
+                            dashboard.refresh(RefreshKind::Background, cx)
+                        })
                         .is_err()
                     {
                         break;
@@ -527,19 +535,25 @@ impl Dashboard {
     }
 
     fn request_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing {
+        if self.refresh_in_progress.is_some() {
             self.refresh_pending = true;
         } else {
-            self.refresh(false, cx);
+            self.refresh(RefreshKind::Background, cx);
         }
     }
 
-    fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.refreshing {
+    fn refresh(&mut self, kind: RefreshKind, cx: &mut Context<Self>) {
+        if let Some(in_progress) = &mut self.refresh_in_progress {
+            if kind == RefreshKind::Manual && *in_progress == RefreshKind::Background {
+                *in_progress = RefreshKind::Manual;
+                cx.notify();
+            }
             return;
         }
-        self.refreshing = true;
-        cx.notify();
+        self.refresh_in_progress = Some(kind);
+        if kind == RefreshKind::Manual {
+            cx.notify();
+        }
 
         let address = self.address.clone();
         let started = Instant::now();
@@ -547,7 +561,7 @@ impl Dashboard {
         self.refresh_task = Some(cx.spawn(async move |dashboard, cx| {
             let result = fetch.await;
             let _ = dashboard.update(cx, |dashboard, cx| {
-                dashboard.refreshing = false;
+                let manual = dashboard.refresh_in_progress.take() == Some(RefreshKind::Manual);
                 match result {
                     Ok(snapshot) => {
                         if let Some(name) =
@@ -600,7 +614,7 @@ impl Dashboard {
                     }
                 }
                 if std::mem::take(&mut dashboard.refresh_pending) {
-                    dashboard.refresh(false, cx);
+                    dashboard.refresh(RefreshKind::Background, cx);
                 }
                 cx.notify();
             });
@@ -938,10 +952,10 @@ impl Dashboard {
                         body.child(
                             button("reconnect-empty")
                                 .label("Reconnect")
-                                .disabled(self.refreshing)
-                                .on_click(
-                                    cx.listener(|dashboard, _, _, cx| dashboard.refresh(true, cx)),
-                                ),
+                                .disabled(self.refresh_in_progress == Some(RefreshKind::Manual))
+                                .on_click(cx.listener(|dashboard, _, _, cx| {
+                                    dashboard.refresh(RefreshKind::Manual, cx);
+                                })),
                         )
                     },
                 )
@@ -1848,16 +1862,12 @@ impl Dashboard {
                     .child(
                         button("refresh")
                             .flex_shrink_0()
-                            .w(px(84.))
-                            .disabled(self.refreshing)
-                            .label(match (offline, self.refreshing) {
-                                (true, true) => "Retrying…",
-                                (true, false) => "Retry",
-                                (false, true) => "Refreshing…",
-                                (false, false) => "Refresh",
-                            })
+                            .w_24()
+                            .icon(assets::IconName::RefreshCw)
+                            .loading(self.refresh_in_progress == Some(RefreshKind::Manual))
+                            .label(if offline { "Retry" } else { "Refresh" })
                             .on_click(cx.listener(|dashboard, _, _, cx| {
-                                dashboard.refresh(true, cx);
+                                dashboard.refresh(RefreshKind::Manual, cx);
                             })),
                     )
                     .children(top_actions),
