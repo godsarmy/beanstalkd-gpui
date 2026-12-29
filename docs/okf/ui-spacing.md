@@ -95,3 +95,10 @@ These are **before** views from macOS at 1× with temporary settings and local s
 - [ ] Exercise empty, filtered, offline, expanded, reserved and overflowing states. Check long names, multiple job cards, long payloads, server details and Activity. Verify no new clipping, overlap, focus jumps or scrolling of the wrong pane.
 - [ ] Run `cargo fmt --all -- --check`, `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`. On a suitably configured macOS desktop, run `python3 tests/desktop_reservation.py` with the prerequisites in the README.
 - [ ] Return the changed files, matched screenshots, measured spacing changes, layout exceptions and test results. Identify any checks that could not be run.
+
+## Verification results
+
+- Implementation commit `6c570d6` passed formatting, Clippy and all 25 Rust tests, including the live Beanstalkd test.
+- GPUI driver captures covered the reference sizes, responsive breakpoints, light and dark appearances, ready and reserved cards, dialogs and the offline view. The driver also confirmed that scrolling Tubes leaves the Jobs card in place and that Escape closes Activity and restores focus to its button.
+- Tube actions retain 4 px gaps to preserve wrapping. At 520 × 320 the first tube row remains partially clipped, matching the baseline.
+- The native desktop regression is pending. Its helper reported that Screen Recording and Accessibility access are required. The connected displays use the same scale, so a second-scale check is also pending.
