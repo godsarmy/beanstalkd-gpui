@@ -249,6 +249,19 @@ fn count_order(left: Option<u64>, right: Option<u64>, descending: bool) -> Order
     }
 }
 
+const PANE_INSET: Rems = rems(0.5);
+const DIALOG_SCROLLBAR_GUTTER: Rems = rems(0.75);
+const SCROLLBAR_GUTTER: Rems = rems(0.5);
+const TUBE_ROW_INSET: Rems = rems(0.25);
+const SCROLL_FOCUS_BORDER: Pixels = px(1.);
+
+fn scroll_content_insets<E: Styled>(element: E, rem: Pixels) -> E {
+    let inset = PANE_INSET.to_pixels(rem) - SCROLL_FOCUS_BORDER;
+    element
+        .pl(inset)
+        .pr(inset + SCROLLBAR_GUTTER.to_pixels(rem))
+}
+
 fn scroll_body(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,
@@ -854,6 +867,7 @@ impl Dashboard {
     fn tube_toolbar(
         &self,
         metric_width: Option<Pixels>,
+        rem: Pixels,
         stack_controls: bool,
         jobs_shortcut: Option<Button>,
         cx: &mut Context<Self>,
@@ -873,7 +887,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap_1()
-            .px_2()
+            .px(PANE_INSET)
             .flex_shrink_0()
             .child(
                 pane_heading("Tubes", tube_count, cx)
@@ -902,8 +916,8 @@ impl Dashboard {
                     div()
                         .flex()
                         .items_center()
-                        .pl(px(5.))
-                        .pr(px(13.))
+                        .pl(TUBE_ROW_INSET)
+                        .pr(SCROLLBAR_GUTTER.to_pixels(rem) + TUBE_ROW_INSET.to_pixels(rem))
                         .gap_2()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
@@ -921,6 +935,7 @@ impl Dashboard {
         &self,
         metric_width: Option<Pixels>,
         panel_width: Pixels,
+        rem: Pixels,
         short: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -931,16 +946,17 @@ impl Dashboard {
         let accent = theme.accent;
         let muted = theme.muted_foreground;
         let ring = theme.ring;
-        let mut body = scroll_body(
-            ("tube-rows", cx.entity_id()),
-            &self.row_scroll,
-            &self.row_focus,
-            cx,
+        let mut body = scroll_content_insets(
+            scroll_body(
+                ("tube-rows", cx.entity_id()),
+                &self.row_scroll,
+                &self.row_focus,
+                cx,
+            ),
+            rem,
         )
         .flex()
         .flex_col()
-        .px_2()
-        .pr_4()
         .on_key_down(cx.listener(|dashboard, event: &KeyDownEvent, window, cx| {
             if !dashboard.row_focus.is_focused(window) || dashboard.matching.is_empty() {
                 return;
@@ -1117,7 +1133,7 @@ impl Dashboard {
                             .gap_1()
                             .when(columns, |row| row.gap_2())
                             .when(!columns, |row| row.flex_col())
-                            .px_1()
+                            .px(TUBE_ROW_INSET)
                             .py_1()
                             .text_sm()
                             .when(selected, |row| row.bg(accent))
@@ -1199,7 +1215,9 @@ impl Dashboard {
         div()
             .flex()
             .flex_col()
-            .pb_1()
+            .px_3()
+            .py_2()
+            .gap_3()
             .child(self.tube_actions(tube, short, cx))
             .child(self.tube_stats(tube, short, cx))
     }
@@ -1214,8 +1232,6 @@ impl Dashboard {
         let muted = cx.theme().muted_foreground;
         let action_group = || div().flex().flex_wrap().items_center().gap_1();
         tube_section("Actions", short)
-            .px_3()
-            .py_2()
             .when(pause_left > 0, |details| {
                 details.child(
                     div()
@@ -1314,7 +1330,7 @@ impl Dashboard {
     }
 
     fn tube_stats(&self, tube: &TubeSnapshot, short: bool, cx: &mut Context<Self>) -> Div {
-        let section = tube_section("Stats", short).px_3().py_2();
+        let section = tube_section("Stats", short);
         let stats = match &tube.stats {
             Ok(stats) => stats,
             Err(error) => {
@@ -1590,7 +1606,7 @@ impl Render for Dashboard {
         {
             return dashboard
                 .child(self.connection_error(error, cx).flex_1())
-                .child(self.activity_footer(viewport.height, local_zone, cx));
+                .child(self.activity_footer(viewport.height, local_zone, window.rem_size(), cx));
         }
         let tube_width = match layout {
             PanelLayout::Compact => viewport.width,
@@ -1640,13 +1656,14 @@ impl Render for Dashboard {
 
         let filter = self.tube_toolbar(
             metric_width,
+            window.rem_size(),
             tube_width < window.rem_size() * 24.,
             (compact && show_tube_list).then(jobs_tab),
             cx,
         );
         let jobs = (!compact || !show_tube_list).then(|| {
             let results = self.lookup.update(cx, |lookup, cx| {
-                lookup.results(preview_height, local_zone, cx)
+                lookup.results(preview_height, local_zone, window.rem_size(), cx)
             });
             div()
                 .flex()
@@ -1692,9 +1709,13 @@ impl Render for Dashboard {
                 .flex_col()
                 .gap_1()
                 .when(show_tube_list, |workspace| {
-                    workspace
-                        .child(filter)
-                        .child(self.tube_rows(None, tube_width, short, cx))
+                    workspace.child(filter).child(self.tube_rows(
+                        None,
+                        tube_width,
+                        window.rem_size(),
+                        short,
+                        cx,
+                    ))
                 })
                 .children(jobs)
         } else {
@@ -1715,14 +1736,23 @@ impl Render for Dashboard {
                         .border_r_1()
                         .border_color(border)
                         .child(filter)
-                        .child(self.tube_rows(metric_width, tube_width, short, cx)),
+                        .child(self.tube_rows(
+                            metric_width,
+                            tube_width,
+                            window.rem_size(),
+                            short,
+                            cx,
+                        )),
                 )
                 .children(jobs)
         };
 
-        dashboard
-            .child(workspace)
-            .child(self.activity_footer(viewport.height, local_zone, cx))
+        dashboard.child(workspace).child(self.activity_footer(
+            viewport.height,
+            local_zone,
+            window.rem_size(),
+            cx,
+        ))
     }
 }
 
@@ -1806,7 +1836,7 @@ impl Dashboard {
             .id("connection-error")
             .min_h_0()
             .overflow_y_scroll()
-            .px_2()
+            .px(PANE_INSET)
             .py_1()
             .child(
                 div()
@@ -1891,8 +1921,8 @@ impl Dashboard {
             .flex_col()
             .flex_shrink_0()
             .gap_1()
-            .px_2()
-            .pb_1()
+            .px(PANE_INSET)
+            .py_1()
             .border_b_1()
             .border_color(border)
             .child(
@@ -1969,6 +1999,7 @@ impl Dashboard {
         let max_height = (height - rems(16.).to_pixels(rem)).max(rems(4.).to_pixels(rem));
         div()
             .relative()
+            .mx(-SCROLL_FOCUS_BORDER)
             .vertical_scrollbar(&self.server_summary_scroll)
             .child(
                 scroll_body(
@@ -2069,6 +2100,7 @@ impl Dashboard {
         &self,
         height: Pixels,
         local_zone: Option<&jiff::tz::TimeZone>,
+        rem: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
@@ -2102,14 +2134,15 @@ impl Dashboard {
                     div().h(history_height).flex().flex_col().child(
                         scroll_frame(("activity-frame", cx.entity_id()), &self.activity_scroll)
                             .child(
-                                scroll_body(
-                                    ("activity-history", cx.entity_id()),
-                                    &self.activity_scroll,
-                                    &self.activity_focus,
-                                    cx,
+                                scroll_content_insets(
+                                    scroll_body(
+                                        ("activity-history", cx.entity_id()),
+                                        &self.activity_scroll,
+                                        &self.activity_focus,
+                                        cx,
+                                    ),
+                                    rem,
                                 )
-                                .px_2()
-                                .pr_4()
                                 .py_1()
                                 .text_sm()
                                 .line_height(rems(1.25))
@@ -2151,7 +2184,7 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
+                    .px(PANE_INSET)
                     .py_1()
                     .child(
                         div()

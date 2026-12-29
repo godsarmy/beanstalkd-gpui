@@ -366,7 +366,7 @@ impl Render for Composer {
             .flex()
             .flex_col()
             .gap_2()
-            .pr_3()
+            .pr(crate::DIALOG_SCROLLBAR_GUTTER)
             .max_h(
                 window.viewport_size().height - px(if self.error.is_some() { 200. } else { 155. }),
             )
@@ -445,6 +445,7 @@ impl Render for Composer {
             .child(
                 div()
                     .relative()
+                    .mr(-crate::DIALOG_SCROLLBAR_GUTTER)
                     .vertical_scrollbar(&self.scroll)
                     .child(form),
             )

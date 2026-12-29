@@ -450,6 +450,7 @@ impl Connections {
             .child(
                 div()
                     .relative()
+                    .mr(-crate::DIALOG_SCROLLBAR_GUTTER)
                     .vertical_scrollbar(&self.editor_scroll)
                     .child(
                         div()
@@ -463,7 +464,7 @@ impl Connections {
                             )
                             .overflow_y_scroll()
                             .track_scroll(&self.editor_scroll)
-                            .pr_3()
+                            .pr(crate::DIALOG_SCROLLBAR_GUTTER)
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -776,8 +777,10 @@ impl Render for Connections {
             .flex()
             .flex_col()
             .gap_2()
-            .px_4()
-            .py_2()
+            .px(crate::PANE_INSET)
+            .pt_2()
+            .when(self.active_tab.is_some(), |bar| bar.pb_1())
+            .when(self.active_tab.is_none(), |bar| bar.pb_2())
             .border_b_1()
             .border_color(border)
             .child(
@@ -1068,7 +1071,8 @@ impl Render for Connections {
                                 .overflow_y_scroll()
                                 .child(
                                 div()
-                                    .p_5()
+                                    .px(crate::PANE_INSET)
+                                    .py_4()
                                     .flex()
                                     .flex_col()
                                     .items_start()

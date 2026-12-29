@@ -724,8 +724,8 @@ fn job_card(cx: &App) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_4()
-        .p_4()
+        .gap_3()
+        .p_3()
         .rounded_md()
         .border_1()
         .border_color(cx.theme().border)
@@ -939,7 +939,7 @@ impl JobLookup {
             .flex()
             .flex_col()
             .gap_1()
-            .px_2()
+            .px(crate::PANE_INSET)
             .flex_shrink_0()
             .child(
                 div()
@@ -967,22 +967,24 @@ impl JobLookup {
         &self,
         preview_height: Pixels,
         local_zone: Option<&jiff::tz::TimeZone>,
+        rem: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         crate::scroll_frame(("lookup-results-frame", cx.entity_id()), &self.scroll)
             .on_prepaint(self.body_height.measure())
             .child(
-                crate::scroll_body(
-                    ("lookup-results", cx.entity_id()),
-                    &self.scroll,
-                    &self.focus,
-                    cx,
+                crate::scroll_content_insets(
+                    crate::scroll_body(
+                        ("lookup-results", cx.entity_id()),
+                        &self.scroll,
+                        &self.focus,
+                        cx,
+                    ),
+                    rem,
                 )
                 .flex()
                 .flex_col()
                 .gap_2()
-                .pl_2()
-                .pr_4()
                 .when(self.cards.is_empty() && self.pending.is_none(), |body| {
                     body.child("Enter a job ID to search.")
                 })
