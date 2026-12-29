@@ -254,6 +254,7 @@ const DIALOG_SCROLLBAR_GUTTER: Rems = rems(0.75);
 const SCROLLBAR_GUTTER: Rems = rems(0.5);
 const TUBE_ROW_INSET: Rems = rems(0.25);
 const SCROLL_FOCUS_BORDER: Pixels = px(1.);
+const SERVER_SUMMARY_ACTION_GAP: Rems = rems(0.375);
 
 fn scroll_content_insets<E: Styled>(element: E, rem: Pixels) -> E {
     let inset = PANE_INSET.to_pixels(rem) - SCROLL_FOCUS_BORDER;
@@ -1779,7 +1780,6 @@ impl Dashboard {
         });
         div()
             .flex_shrink_0()
-            .pt_1()
             .when(details.is_none(), |content| {
                 content.child(
                     div()
@@ -1922,7 +1922,13 @@ impl Dashboard {
             .flex_shrink_0()
             .gap_1()
             .px(PANE_INSET)
-            .py_1()
+            .pt_1()
+            // Balance the collapsed action row against the next pane without moving it.
+            .pb(if self.server_details_open {
+                rems(0.25).to_pixels(cx.theme().font_size)
+            } else {
+                rems(0.125).to_pixels(cx.theme().font_size) - SCROLL_FOCUS_BORDER
+            })
             .border_b_1()
             .border_color(border)
             .child(
@@ -2017,7 +2023,14 @@ impl Dashboard {
                 })
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(
+                    SERVER_SUMMARY_ACTION_GAP.to_pixels(rem)
+                        + if self.server_details_open {
+                            px(0.)
+                        } else {
+                            SCROLL_FOCUS_BORDER
+                        },
+                )
                 .child(div().flex().flex_shrink_0().gap_1().children(
                     COUNT_LABELS.into_iter().enumerate().map(|(index, label)| {
                         stat_tile(
